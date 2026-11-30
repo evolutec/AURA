@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -69,13 +70,28 @@ class ToolRunner {
           b.writeln(
               '  Sous-actions navigateur (mêmes arguments session/url/selector/script) : '
               'tool_browser_navigate (url), tool_browser_back, tool_browser_forward, '
-              'tool_browser_reload, tool_browser_click (target), tool_browser_eval (script).');
+              'tool_browser_reload, tool_browser_observe (inspecte le DOM visible: titre, URL, texte, éléments cliquables), '
+              'tool_browser_click (target = libellé, aria-label ou sélecteur CSS), '
+              'tool_browser_eval (script). Avant de cliquer, appeler tool_browser_observe puis '
+              'réutiliser le sélecteur exact renvoyé ; un click échoué renvoie la liste des libellés présents.');
+        }
+        if (t.id == 'tool_browser_preview') {
+          b.writeln(
+              '  Prévisualise à l\'écran du code HTML ou React (JSX) dans le navigateur embarqué. '
+              'Args: {"code":"<jsx ou html>","runtime":"react|html","title":"..."}. '
+              'Pour React, le code peut définir un composant `App` (ou appeler ReactDOM.render lui-même). '
+              'Ne l\'appelle pas automatiquement pour du code : renvoie le code dans un bloc ```jsx``` '
+              'de ta réponse, l\'utilisateur clique sur Voir pour ouvrir le preview à la demande.');
         }
         if (t.id == 'tool_browser_playwright') {
           b.writeln(
-              '  Actions Playwright (args action/url/selector/text/script/ms) : '
-              'navigate (url), click (selector), fill (selector+text), evaluate (script), '
-              'screenshot, waitFor (ms).');
+              '  Playwright pilote un Chromium VISIBLE (fenêtre affichée) que l’utilisateur voit. '
+              'MÉTHODE: appeler d’abord action="observe" (url) qui renvoie titre, URL, '
+              'texte et la liste des éléments interactifs avec leur sélecteur exact ; '
+              'puis cliquer en réutilisant ce sélecteur ou le libellé fourni. '
+              'Actions (args action/url/selector/text/script/ms) : observe, navigate, '
+              'click (selector ou texte), fill (selector+text), evaluate (script), '
+              'screenshot, wait_for (ms), url. En cas d’échec, la réponse liste les libellés présents.');
         }
       }
     }
@@ -175,8 +191,12 @@ class ToolRunner {
         return _browserEval(args['script'] ?? args['js'] ?? '', args['session'] ?? '');
       case 'tool_browser_click':
         return _browserClick(args['text'] ?? args['selector'] ?? '', args['session'] ?? '');
+      case 'tool_browser_observe':
+        return _browserObserve(args['session'] ?? '', args['url'] ?? '');
       case 'tool_browser_playwright':
         return _browserPlaywright(args, args['session'] ?? '');
+      case 'tool_browser_preview':
+        return _browserPreview(args);
       case 'tool_sandbox_exec':
       case 'tool_python':
         return _sandboxExec(
@@ -335,42 +355,179 @@ class ToolRunner {
     required int timeoutS,
   }) async {
     if (code.trim().isEmpty) return const ToolResult(false, 'Code vide');
-    final isJs = runtime == 'js' || runtime == 'javascript';
-    final ext = isJs ? 'js' : 'py';
+    final lang = runtime.toLowerCase().trim();
     final tmpDir = Directory.systemTemp;
-    final file = File(
-      '${tmpDir.path}${Platform.pathSeparator}aura_sandbox_${DateTime.now().microsecondsSinceEpoch}.$ext',
-    );
+    final base = 'aura_sandbox_${DateTime.now().microsecondsSinceEpoch}';
+
+    // Markup / styles: save and report path.
+    if (lang == 'html' || lang == 'css') {
+      final file = File('${tmpDir.path}${Platform.pathSeparator}$base.$lang');
+      try {
+        await file.writeAsString(code);
+        return ToolResult(true, 'Fichier $lang sauvegardé: ${file.path}');
+      } catch (e) {
+        return ToolResult(false, 'Échec sandbox: $e');
+      }
+    }
+
+    // React/JSX: preview in embedded browser.
+    if (lang == 'react' || lang == 'jsx' || lang == 'tsx') {
+      final url = await buildPreviewUrl(code, 'react', title: 'Sandbox $lang');
+      return ToolResult(true, 'Preview prêt: $lang\\nURL: $url');
+    }
+
+    String ext;
+    List<List<String>> candidates;
+    String missing;
+    switch (lang) {
+      case 'python':
+      case 'py':
+        ext = 'py';
+        candidates = [
+          ['py', '-3', 'PLACEHOLDER'],
+          ['python', 'PLACEHOLDER'],
+          ['python3', 'PLACEHOLDER'],
+        ];
+        missing = 'Python (py/python)';
+        break;
+      case 'javascript':
+      case 'js':
+      case 'node':
+      case 'nodejs':
+        ext = 'js';
+        candidates = [
+          ['node', 'PLACEHOLDER'],
+        ];
+        missing = 'Node.js (node)';
+        break;
+      case 'bun':
+        ext = 'js';
+        candidates = [
+          ['bun', 'run', 'PLACEHOLDER'],
+          ['node', 'PLACEHOLDER'],
+        ];
+        missing = 'Bun (bun) ou Node.js (node)';
+        break;
+      case 'typescript':
+      case 'ts':
+        ext = 'ts';
+        candidates = [];
+        missing = 'TypeScript (tsc)';
+        break;
+      case 'rust':
+      case 'rs':
+        ext = 'rs';
+        candidates = [];
+        missing = 'Rust (rustc)';
+        break;
+      default:
+        ext = 'py';
+        candidates = [
+          ['py', '-3', 'PLACEHOLDER'],
+          ['python', 'PLACEHOLDER'],
+          ['python3', 'PLACEHOLDER'],
+        ];
+        missing = 'Python (py/python)';
+    }
+
+    final filePath = '${tmpDir.path}${Platform.pathSeparator}$base.$ext';
+    final file = File(filePath);
     try {
       await file.writeAsString(code);
-      final candidates = isJs
-          ? <List<String>>[
-              ['node', file.path],
-            ]
-          : <List<String>>[
-              ['py', '-3', file.path],
-              ['python', file.path],
-              ['python3', file.path],
-            ];
+
+      // Rust: compile then run.
+      if (lang == 'rust' || lang == 'rs') {
+        final binPath =
+            '${tmpDir.path}${Platform.pathSeparator}$base${Platform.isWindows ? '.exe' : ''}';
+        final compile = await Process.run(
+          'rustc',
+          [filePath, '-o', binPath],
+          runInShell: true,
+        ).timeout(Duration(seconds: timeoutS));
+        if (compile.exitCode != 0) {
+          final e = compile.stderr.toString().trim();
+          return ToolResult(false, e.isEmpty ? 'rustc exit ${compile.exitCode}' : e);
+        }
+        final proc = await Process.start(binPath, [], runInShell: true)
+            .timeout(const Duration(seconds: 5));
+        final out = StringBuffer();
+        final err = StringBuffer();
+        proc.stdout.transform(utf8.decoder).listen(out.write);
+        proc.stderr.transform(utf8.decoder).listen(err.write);
+        final codeExit = await proc.exitCode.timeout(Duration(seconds: timeoutS));
+        final text = out.toString().trim();
+        final e = err.toString().trim();
+        try {
+          await file.delete();
+        } catch (_) {}
+        try {
+          await File(binPath).delete();
+        } catch (_) {}
+        if (codeExit == 0) {
+          return ToolResult(true, text.isEmpty ? '(aucune sortie)' : text);
+        }
+        return ToolResult(false, e.isEmpty ? 'exit $codeExit' : e);
+      }
+
+      // TypeScript: compile then run with node.
+      if (lang == 'typescript' || lang == 'ts') {
+        final outDir = '${tmpDir.path}${Platform.pathSeparator}${base}_out';
+        await Directory(outDir).create(recursive: true);
+        final compile = await Process.run(
+          'tsc',
+          ['--target', 'es2020', '--module', 'commonjs', '--outDir', outDir, filePath],
+          runInShell: true,
+        ).timeout(Duration(seconds: timeoutS));
+        if (compile.exitCode != 0) {
+          final e = compile.stderr.toString().trim();
+          try {
+            await Directory(outDir).delete(recursive: true);
+          } catch (_) {}
+          return ToolResult(false, e.isEmpty ? 'tsc exit ${compile.exitCode}' : e);
+        }
+        final jsPath = '$outDir${Platform.pathSeparator}$base.js';
+        final proc = await Process.start('node', [jsPath], runInShell: true)
+            .timeout(const Duration(seconds: 5));
+        final out = StringBuffer();
+        final err = StringBuffer();
+        proc.stdout.transform(utf8.decoder).listen(out.write);
+        proc.stderr.transform(utf8.decoder).listen(err.write);
+        final codeExit = await proc.exitCode.timeout(Duration(seconds: timeoutS));
+        final text = out.toString().trim();
+        final e = err.toString().trim();
+        try {
+          await file.delete();
+        } catch (_) {}
+        try {
+          await Directory(outDir).delete(recursive: true);
+        } catch (_) {}
+        if (codeExit == 0) {
+          return ToolResult(true, text.isEmpty ? '(aucune sortie)' : text);
+        }
+        return ToolResult(false, e.isEmpty ? 'exit $codeExit' : e);
+      }
+
+      // Generic interpreters.
+      final realCandidates = candidates
+          .map((c) => c.map((s) => s == 'PLACEHOLDER' ? filePath : s).toList())
+          .toList();
       Object? lastErr;
-      for (final c in candidates) {
+      for (final c in realCandidates) {
         try {
           final exe = c.first;
           final cArgs = c.sublist(1);
-          final proc = await Process.start(
-            exe,
-            cArgs,
-            runInShell: true,
-          ).timeout(const Duration(seconds: 5));
+          final proc = await Process.start(exe, cArgs, runInShell: true)
+              .timeout(const Duration(seconds: 5));
           final out = StringBuffer();
           final err = StringBuffer();
           proc.stdout.transform(utf8.decoder).listen(out.write);
           proc.stderr.transform(utf8.decoder).listen(err.write);
-          final codeExit = await proc.exitCode.timeout(
-            Duration(seconds: timeoutS),
-          );
+          final codeExit = await proc.exitCode.timeout(Duration(seconds: timeoutS));
           final text = out.toString().trim();
           final e = err.toString().trim();
+          try {
+            await file.delete();
+          } catch (_) {}
           if (codeExit == 0) {
             return ToolResult(true, text.isEmpty ? '(aucune sortie)' : text);
           }
@@ -380,17 +537,18 @@ class ToolRunner {
           continue;
         }
       }
-      final missing = isJs ? 'Node.js (node)' : 'Python (py/python)';
+      try {
+        await file.delete();
+      } catch (_) {}
       return ToolResult(
         false,
         '$missing introuvable ou échec: ${lastErr ?? 'exécutable absent'}',
       );
     } catch (e) {
-      return ToolResult(false, 'Échec sandbox: $e');
-    } finally {
       try {
-        if (await file.exists()) await file.delete();
+        await file.delete();
       } catch (_) {}
+      return ToolResult(false, 'Échec sandbox: $e');
     }
   }
 
@@ -831,7 +989,7 @@ class ToolRunner {
       u = 'https://$u';
     }
     BrowserRegistry.setUrl(session, u);
-    await c.loadRequest(u);
+    await c.loadUrl(u);
     return ToolResult(true, 'Navigation vers $u');
   }
 
@@ -863,7 +1021,7 @@ class ToolRunner {
       return const ToolResult(false, 'Aucun navigateur ouvert pour cette session');
     }
     if (script.trim().isEmpty) return const ToolResult(false, 'Script vide');
-    final r = await c.evaluateJavaScript(script);
+    final r = await c.executeScript(script);
     return ToolResult(true, 'JS: ${r.toString()}');
   }
 
@@ -874,44 +1032,370 @@ class ToolRunner {
     }
     final t = target.trim();
     if (t.isEmpty) return const ToolResult(false, 'Cible vide');
-    final js = '(() => { const t = ${jsonEncode(t)}; const els = [...document.querySelectorAll("a,button,[role=button],input[type=submit],input[type=button],textarea,select,[onclick]")]; const bySel = (t.startsWith("#") || t.startsWith(".")) ? document.querySelector(t) : null; const el = bySel || els.find(e => (e.textContent||"").toLowerCase().includes(t.toLowerCase())); if (!el) return "not found: "+t; el.click(); return "clicked: "+t; })()';
-    final r = await c.evaluateJavaScript(js);
+    final js = '(() => { const t = ${jsonEncode(t)}; const els = [...document.querySelectorAll("a,button,[role=button],input[type=submit],input[type=button],textarea,select,[onclick]")]; const bySel = (t.startsWith("#") || t.startsWith(".") || t.startsWith("[")) ? document.querySelector(t) : null; const el = bySel || els.find(e => (e.textContent||"").toLowerCase().includes(t.toLowerCase()) || (e.getAttribute("aria-label")||"").toLowerCase().includes(t.toLowerCase())); if (!el) { const avail=[...document.querySelectorAll("a,button,[role=button],input,textarea,select")].map(e=>(e.getAttribute("aria-label")||e.textContent||e.value||"").trim().replace(/\\s+/g," ")).filter(Boolean); const uniq=[...new Set(avail)].slice(0,20); return "not found: "+t+" | available="+JSON.stringify(uniq); } el.scrollIntoView({block:"center"}); el.click(); return "clicked: "+t; })()';
+    final r = await c.executeScript(js);
     return ToolResult(true, 'Clic: ${r.toString()}');
   }
 
-  /// Pont Node.js Playwright (CDP) pour l'automatisation riche.
-  static final _playwrightBridge = _initPlaywrightBridge();
-
-  static Future<Process> _initPlaywrightBridge() async {
-    return await Process.start(
-      'node',
-      ['playwright_bridge.js'],
-      workingDirectory: Platform.isWindows
-          ? 'C:/Users/evolu/Documents/Github-repo/Aura'
-          : '',
-    );
+  static Future<ToolResult> _browserObserve(String session, String url) async {
+    final c = BrowserRegistry.get(session);
+    if (c == null) {
+      return const ToolResult(false, 'Aucun navigateur ouvert pour cette session');
+    }
+    if (url.trim().isNotEmpty) {
+      try {
+        await c.loadUrl(url.trim());
+      } catch (_) {}
+    }
+    const script = r'''
+(() => {
+  const cssSel = (el) => {
+    const al = el.getAttribute('aria-label');
+    if (al) return `[aria-label="${al.replace(/"/g, '\\"')}"]`;
+    if (el.id) return '#' + el.id;
+    const nm = el.getAttribute('name');
+    if (nm) return `[name="${nm}"]`;
+    const ph = el.getAttribute('placeholder');
+    if (ph) return `[placeholder="${ph}"]`;
+    return el.tagName.toLowerCase();
+  };
+  const els = [];
+  const nodes = document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link],[contenteditable=true]');
+  for (const el of nodes) {
+    const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || el.value || '').trim().replace(/\s+/g, ' ');
+    if (!label) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    els.push(`${el.tagName.toLowerCase()} "${label.slice(0, 50)}" -> ${cssSel(el)}`);
+    if (els.length >= 25) break;
+  }
+  const text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 800);
+  return JSON.stringify({ title: document.title, url: location.href, text, elements: els });
+})()
+''';
+    try {
+      final r = await c.executeScript(script);
+      dynamic decoded = r;
+      if (decoded is String) decoded = jsonDecode(decoded);
+      if (decoded is! Map) {
+        return ToolResult(true, 'Observe: ${r.toString()}');
+      }
+      final buf = StringBuffer();
+      buf.writeln('PAGE: ${decoded['title']} | ${decoded['url']}');
+      buf.writeln('TEXTE: ${decoded['text']}');
+      buf.writeln('ÉLÉMENTS INTERACTIFS:');
+      for (final e in (decoded['elements'] as List? ?? const [])) {
+        buf.writeln('- $e');
+      }
+      return ToolResult(true, buf.toString());
+    } catch (e) {
+      return ToolResult(false, 'Observe error: $e');
+    }
   }
 
-  static Future<ToolResult> _browserPlaywright(Map<String, String> args, String session) async {
+  static HttpServer? _previewServer;
+  static int _previewPort = 0;
+  static final Map<String, String> _previewPages = {};
+  static int _previewSeq = 0;
+
+  static Future<void> _ensurePreviewServer() async {
+    if (_previewServer != null) return;
     try {
-      final payload = jsonEncode({
-        'action': args['action'] ?? '',
-        'url': args['url'],
-        'selector': args['selector'],
-        'text': args['text'],
-        'script': args['script'],
-        'ms': args['ms'],
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _previewServer = server;
+      _previewPort = server.port;
+      server.listen((req) {
+        final segs = req.uri.pathSegments;
+        final id = segs.length >= 2 ? segs[1] : '';
+        final html = _previewPages[id];
+        if (html == null) {
+          req.response.statusCode = 404;
+          req.response.write('Preview introuvable');
+          req.response.close();
+          return;
+        }
+        req.response.headers.contentType =
+            ContentType('text', 'html', charset: 'utf-8');
+        req.response.headers.set('Cache-Control', 'no-store');
+        req.response.write(html);
+        req.response.close();
       });
-      final bridge = await _playwrightBridge;
-      bridge.stdin.writeln(payload);
-      final respLine = await bridge.stdout.first;
-      final resp = jsonDecode(respLine.toString());
-      if ((resp['ok'] as bool?) ?? false) {
-        return ToolResult(true, resp['result'] ?? resp);
-      }
-      return ToolResult(false, resp['error'] ?? 'Unknown playwright error');
+    } catch (_) {
+      _previewServer = null;
+      _previewPort = 0;
+    }
+  }
+
+  /// Construit une URL pour prévisualiser du code HTML/React dans le navigateur embarqué.
+  static Future<String> buildPreviewUrl(String code, String runtime,
+      {String title = 'Preview'}) async {
+    await _ensurePreviewServer();
+    final html = buildPreviewHtml(code, runtime, title: title);
+    try {
+      File('C:/Users/evolu/AppData/Local/Temp/kilo/preview_debug.html')
+          .writeAsStringSync(html);
+    } catch (_) {}
+    final id = 'p${_previewSeq++}';
+    _previewPages[id] = html;
+    if (_previewPages.length > 20) {
+      final oldest = _previewPages.keys.first;
+      if (oldest != id) _previewPages.remove(oldest);
+    }
+    if (_previewPort == 0) {
+      final b64 = base64Encode(utf8.encode(html));
+      return 'data:text/html;base64,$b64';
+    }
+    return 'http://127.0.0.1:$_previewPort/preview/$id';
+  }
+
+  static String buildPreviewHtml(String code, String runtime, {String title = 'Preview'}) {
+    final r = runtime.toLowerCase();
+    if (r == 'react' || r == 'jsx' || r == 'tsx') {
+      final cleaned = _sanitizeJs(code);
+      final explicitRender =
+          cleaned.contains('createRoot') || cleaned.contains('ReactDOM.render');
+      return '''<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${_escapeHtml(title)}</title>
+<script>
+  window.__previewError = function(e) {
+    var r = document.getElementById('root');
+    if (r) r.innerHTML = '<pre class="err">' + String(e && e.stack ? e.stack : e) + '</pre>';
+  };
+  window.onerror = function(msg, src, line, col, err) {
+    window.__previewError(err ? err : (msg + ' @' + line + ':' + col));
+    return false;
+  };
+  window.addEventListener('unhandledrejection', function(e) {
+    window.__previewError(e.reason);
+  });
+</script>
+<script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  html, body { margin: 0; min-height: 100%; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #111; }
+  .err { color: #b00020; white-space: pre-wrap; font-family: monospace; padding: 12px; }
+  #root { min-height: 60px; }
+</style>
+</head>
+<body>
+<div id="root"><pre style="color:#888;font-family:monospace;padding:12px">Chargement du composant React…</pre></div>
+<script>
+  if (typeof Babel === 'undefined' || typeof React === 'undefined') {
+    window.__previewError('CDN inaccessible : React/Babel n\\'ont pas pu être chargés (vérifie la connexion Internet).');
+  }
+</script>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useMemo, useCallback, useReducer } = React;
+try {
+${cleaned}
+  if (!${explicitRender ? 'true' : 'false'} && typeof App !== 'undefined') {
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(React.createElement(App));
+  }
+} catch (e) {
+  window.__previewError(e);
+}
+</script>
+</body>
+</html>''';
+    }
+    if (code.trim().toLowerCase().contains('<html')) {
+      return code;
+    }
+    return '''<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${_escapeHtml(title)}</title>
+<style>body{font-family:system-ui,sans-serif;margin:16px;color:#111;}</style>
+</head>
+<body>
+${code}
+</body>
+</html>''';
+  }
+
+  /// Retire la syntaxe ES module (import/export) que Babel standalone ne peut
+  /// pas exécuter dans un script inline.
+  static String _sanitizeJs(String code) {
+    final out = <String>[];
+    for (final line in code.split('\n')) {
+      final t = line.trimLeft();
+      if (t.contains('import ') || t.contains('export ')) continue;
+      var cleaned = line.replaceAll(RegExp(r'\bexport\s+default\b'), '');
+      cleaned = cleaned.replaceAll(RegExp(r'\bexport\b'), '');
+      cleaned = cleaned.replaceAll(RegExp(r'\bimport\b'), '');
+      out.add(cleaned);
+    }
+    return out.join('\n');
+  }
+
+  static String _escapeHtml(String s) => s
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+
+  static Future<ToolResult> _browserPreview(Map<String, String> args) async {
+    final code = args['code'] ?? '';
+    if (code.trim().isEmpty) return const ToolResult(false, 'Code vide');
+    final runtime = args['runtime'] ?? 'react';
+    final title = (args['title'] ?? 'Preview').trim();
+    final url = await buildPreviewUrl(code, runtime, title: title);
+    return ToolResult(true, 'Preview prêt: $title\nURL: $url');
+  }
+
+  /// Pont Node.js Playwright (CDP) pour l'automatisation riche.
+  static Process? _pwProc;
+  static final Map<int, Completer<Map<String, dynamic>>> _pwPending = {};
+  static int _pwNextId = 1;
+  static String? _pwError;
+  static final List<String> _pwLog = [];
+
+  static String _pwScriptPath() {
+    final candidates = <String>[
+      'playwright_bridge.js',
+      '${Directory.current.path}${Platform.pathSeparator}playwright_bridge.js',
+      'C:/Users/evolu/Documents/Github-repo/Aura/playwright_bridge.js',
+    ];
+    for (final c in candidates) {
+      if (File(c).existsSync()) return c;
+    }
+    return candidates.first;
+  }
+
+  static Future<void> _ensurePlaywright() async {
+    if (_pwProc != null) return;
+    if (_pwError != null) {
+      throw StateError('Playwright indisponible: $_pwError');
+    }
+    final script = _pwScriptPath();
+    if (!File(script).existsSync()) {
+      _pwError = 'playwright_bridge.js introuvable ($script)';
+      throw StateError(_pwError!);
+    }
+    try {
+      final proc = await Process.start(
+        'node',
+        [script],
+        workingDirectory: File(script).parent.path,
+      );
+      _pwProc = proc;
+      proc.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        if (line.trim().isEmpty) return;
+        try {
+          final msg = jsonDecode(line) as Map<String, dynamic>;
+          final id = msg['id'] as int?;
+          final c = id == null ? null : _pwPending.remove(id);
+          if (c != null && !c.isCompleted) c.complete(msg);
+        } catch (_) {}
+      });
+      proc.stderr.transform(utf8.decoder).listen((d) {
+        if (d.trim().isNotEmpty) _pwLog.add(d.trim());
+      });
+      proc.exitCode.then((code) {
+        _pwProc = null;
+        _pwError ??= 'node a quitté (code $code)';
+        for (final c in _pwPending.values) {
+          if (!c.isCompleted) {
+            c.completeError(StateError(_pwError!));
+          }
+        }
+        _pwPending.clear();
+      });
+    } on ProcessException catch (e) {
+      _pwError = 'Node.js introuvable (${e.message})';
+      throw StateError(_pwError!);
+    }
+  }
+
+  static Future<ToolResult> _browserPlaywright(
+    Map<String, String> args,
+    String session,
+  ) async {
+    final action = args['action'] ?? '';
+    if (action.isEmpty) {
+      return const ToolResult(false, 'Action playwright manquante');
+    }
+    final first = await _pwSend(args, action, session);
+    if (first.ok) return first;
+    if (first.output.contains('no_browser') ||
+        first.output.contains('node a quitt')) {
+      _pwKill();
+      final second = await _pwSend(args, action, session);
+      return second;
+    }
+    return first;
+  }
+
+  static void _pwKill() {
+    try {
+      _pwProc?.kill();
+    } catch (_) {}
+    _pwProc = null;
+    _pwError = null;
+    for (final c in _pwPending.values) {
+      if (!c.isCompleted) c.completeError(StateError('bridge restart'));
+    }
+    _pwPending.clear();
+  }
+
+  static Future<ToolResult> _pwSend(
+    Map<String, String> args,
+    String action,
+    String session,
+  ) async {
+    try {
+      await _ensurePlaywright();
     } catch (e) {
-      return ToolResult(false, 'Playwright bridge error: ${e.toString()}');
+      return ToolResult(false, e.toString());
+    }
+    var url = args['url'];
+    if ((url == null || url.isEmpty) &&
+        action != 'launch' &&
+        action != 'close') {
+      url = BrowserRegistry.getUrl(session);
+    }
+    final id = _pwNextId++;
+    final completer = Completer<Map<String, dynamic>>();
+    _pwPending[id] = completer;
+    final payload = jsonEncode({
+      'id': id,
+      'action': action,
+      'url': url,
+      'selector': args['selector'],
+      'text': args['text'],
+      'script': args['script'],
+      'ms': args['ms'],
+    });
+    try {
+      _pwProc!.stdin.writeln(payload);
+      final resp = await completer.future.timeout(
+        const Duration(seconds: 40),
+        onTimeout: () => throw TimeoutException('timeout playwright'),
+      );
+      if ((resp['ok'] as bool?) ?? false) {
+        final r = resp['result'];
+        return ToolResult(true, r == null ? 'OK' : r.toString());
+      }
+      return ToolResult(false, resp['error']?.toString() ?? 'Erreur playwright');
+    } on TimeoutException {
+      _pwKill();
+      return const ToolResult(false, 'Playwright: délai dépassé (bridge réinitialisé)');
+    } catch (e) {
+      return ToolResult(false, 'Playwright bridge error: $e');
+    } finally {
+      _pwPending.remove(id);
     }
   }
 

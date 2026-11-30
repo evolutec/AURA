@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_chromium_webview/flutter_chromium_webview.dart';
+import 'package:webview_flutter_windows/webview_flutter_windows.dart';
 
 import '../logger.dart';
 import 'browser_registry.dart';
@@ -16,34 +16,53 @@ class BrowserView extends StatefulWidget {
 }
 
 class _BrowserViewState extends State<BrowserView> {
-  late ChromiumWebViewController _controller;
+  WebviewController? _controller;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _controller = ChromiumWebViewController(initialUrl: widget.url);
-    _controller.onUrlChanged = (u) {
-      if (u.isNotEmpty && widget.sessionId != null) {
-        BrowserRegistry.setUrl(widget.sessionId!, u);
+    _init();
+  }
+
+  Future<void> _init() async {
+    final c = WebviewController();
+    try {
+      await c.initialize();
+      if (!mounted) {
+        c.dispose();
+        return;
       }
-    };
-    if (widget.sessionId != null) {
-      BrowserRegistry.register(widget.sessionId!, _controller);
+      setState(() => _controller = c);
+      c.url.listen((u) {
+        if (u.isNotEmpty && widget.sessionId != null) {
+          BrowserRegistry.setUrl(widget.sessionId!, u);
+        }
+      });
+      if (widget.sessionId != null) {
+        BrowserRegistry.register(widget.sessionId!, c);
+      }
+      await c.loadUrl(widget.url);
+      AppLogger.info('BrowserView init url=${widget.url} sid=${widget.sessionId}');
+    } catch (e) {
+      _error = e.toString();
+      AppLogger.error('BrowserView init failed: $e');
+      c.dispose();
     }
-    AppLogger.info('BrowserView init url=${widget.url} sid=${widget.sessionId}');
   }
 
   @override
   void didUpdateWidget(BrowserView old) {
     super.didUpdateWidget(old);
+    final c = _controller;
+    if (c == null) return;
     if (old.url != widget.url) {
-      _controller.loadRequest(widget.url);
+      c.loadUrl(widget.url);
     }
     if (old.sessionId != widget.sessionId) {
       if (old.sessionId != null) BrowserRegistry.unregister(old.sessionId!);
       if (widget.sessionId != null) {
-        BrowserRegistry.register(widget.sessionId!, _controller);
+        BrowserRegistry.register(widget.sessionId!, c);
       }
     }
   }
@@ -51,34 +70,36 @@ class _BrowserViewState extends State<BrowserView> {
   @override
   void dispose() {
     if (widget.sessionId != null) BrowserRegistry.unregister(widget.sessionId!);
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_error != null) {
+    final c = _controller;
+    if (_error != null || c == null) {
       return Container(
         height: widget.height,
         color: Colors.black.withOpacity(0.25),
         alignment: Alignment.center,
+        padding: const EdgeInsets.all(12),
         child: Text(
-          'Erreur: $_error',
+          _error != null
+              ? 'Erreur: $_error'
+              : 'Navigateur indisponible (WebView2 non initialisé)',
+          textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 11, color: Colors.redAccent),
         ),
       );
     }
-    final child = ChromiumWebView(
-      controller: _controller,
-      initialUrl: widget.url,
-      disposeController: false,
-      onError: (e) {
-        if (mounted) setState(() => _error = e.toString());
-      },
-    );
+    final child = Webview(c);
     if (widget.height != null) {
-      return SizedBox(height: widget.height, child: child);
+      return SizedBox(
+        width: double.infinity,
+        height: widget.height,
+        child: child,
+      );
     }
-    return child;
+    return SizedBox(width: double.infinity, child: child);
   }
 }

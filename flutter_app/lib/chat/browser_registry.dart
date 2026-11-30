@@ -1,11 +1,11 @@
-import 'package:flutter_chromium_webview/flutter_chromium_webview.dart';
+import 'package:webview_flutter_windows/webview_flutter_windows.dart';
 
-/// Registre des contrôleurs Chromium par session navigateur.
+/// Registre des contrôleurs WebView par session navigateur.
 class BrowserRegistry {
-  static final Map<String, ChromiumWebViewController> _sessions = {};
+  static final Map<String, WebviewController> _sessions = {};
   static final Map<String, String> _urls = {};
 
-  static void register(String sessionId, ChromiumWebViewController controller) {
+  static void register(String sessionId, WebviewController controller) {
     _sessions[sessionId] = controller;
   }
 
@@ -14,8 +14,7 @@ class BrowserRegistry {
     _urls.remove(sessionId);
   }
 
-  static ChromiumWebViewController? get(String sessionId) =>
-      _sessions[sessionId];
+  static WebviewController? get(String sessionId) => _sessions[sessionId];
 
   static String? getUrl(String sessionId) => _urls[sessionId];
 

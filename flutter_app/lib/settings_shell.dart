@@ -7,6 +7,7 @@ import 'l10n/app_localizations.dart';
 import 'Parametres/Parametres/settings_colors.dart';
 import 'Parametres/Parametres/appearance.dart';
 import 'Parametres/Parametres/page_settings.dart';
+import 'Parametres/Parametres/logs_page.dart';
 import 'Parametres/CloudProviders/page_cloud.dart';
 import 'Parametres/LocalModels/page_local_models.dart';
 import 'Parametres/Agents/page_agents.dart';
@@ -240,8 +241,13 @@ class _SettingsShellState extends State<SettingsShell> {
         'label': AppLocalizations.of(context)!.settings,
         'id': 'settings',
       },
-      {
-        'icon': Icons.info_outline,
+       {
+         'icon': Icons.article,
+         'label': 'Logs',
+         'id': 'logs',
+       },
+       {
+         'icon': Icons.info_outline,
         'label': AppLocalizations.of(context)!.about,
         'id': 'about',
       },
@@ -355,8 +361,10 @@ class _SettingsShellState extends State<SettingsShell> {
           models: widget.models,
           hardware: widget.hardware,
         );
-      case 'about':
-        return const AboutPage();
+       case 'about':
+         return const AboutPage();
+       case 'logs':
+         return const LogsPage();
       default:
         return _buildPlaceholder(_selectedCategory);
     }

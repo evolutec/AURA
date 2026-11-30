@@ -8,7 +8,7 @@ AURA est un assistant IA multiplateforme (Android, iOS, Windows, Linux, macOS) c
 
 ## Structure du dépôt
 - `core/` — crate Rust `aura-core` (détection matérielle, catalogue de modèles, gestionnaire de moteurs, FFI). Sorties de build dans `core/dist/` et `core/target/...`.
-- `flutter_app/` — UI Flutter. Point d'entrée `lib/main.dart`. Bindings natifs dans `lib/ffi_bindings.dart` / `ffi_native.dart` / `ffi_stub.dart`.
+- `flutter_app/` — UI Flutter. Point d'entrée `lib/main.dart`. Bindings natifs dans `lib/ffi_bindings.dart` / `ffi_native.dart` / `ffi_stub.dart`. Services isolés dans `lib/services/` (ex. `app_ffi.dart` : chargement FFI + gestion d'erreurs). État extrait dans `lib/state/` (ex. `chat_controller.dart` : `ChangeNotifier` des chats/dock).
 - `app/` — shell Electron (legacy, consomme `aura_node.node`).
 - `Analyses/`, `Sources_inspiration/` — matériel de référence.
 
@@ -33,6 +33,7 @@ AURA est un assistant IA multiplateforme (Android, iOS, Windows, Linux, macOS) c
 - Cœur : Rust `aura-core` via `dart:ffi`. Fonctions : `auraVersion`, `auraCatalogJson`, `auraHardwareJson`, `auraStringFree`.
 - Persistance : `shared_preferences` (multiplateforme) pour les paramètres (langue, thème, barre latérale, agent/fournisseur/modèle, paramètres de génération, dossier des modèles, catégorie de paramètres).
 - Abstractions de plateforme : `desktop_service.dart` (import conditionnel), `ffi_bindings.dart` (import conditionnel).
+- Navigateur : WebView visible = `webview_flutter_windows` (WebView2/Edge, moteur Chromium). Playwright (`playwright_bridge.js`) utilise le **même moteur** via `channel: 'msedge'` (fallback Chromium bundlé). Les deux sont donc Chromium/Edge, unifiés.
 
 ## Conventions clés
 - Pas de commentaires dans le code sauf demande explicite.

@@ -6,9 +6,15 @@
 
 #include "generated_plugin_registrant.h"
 
-#include <flutter_chromium_webview/flutter_chromium_webview_plugin_c_api.h>
+#include <flutter_tts/flutter_tts_plugin.h>
+#include <speech_to_text_windows/speech_to_text_windows.h>
+#include <webview_flutter_windows/webview_windows_plugin.h>
 
 void RegisterPlugins(flutter::PluginRegistry* registry) {
-  FlutterChromiumWebviewPluginCApiRegisterWithRegistrar(
-      registry->GetRegistrarForPlugin("FlutterChromiumWebviewPluginCApi"));
+  FlutterTtsPluginRegisterWithRegistrar(
+      registry->GetRegistrarForPlugin("FlutterTtsPlugin"));
+  SpeechToTextWindowsRegisterWithRegistrar(
+      registry->GetRegistrarForPlugin("SpeechToTextWindows"));
+  WebviewWindowsPluginRegisterWithRegistrar(
+      registry->GetRegistrarForPlugin("WebviewWindowsPlugin"));
 }

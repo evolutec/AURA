@@ -37,7 +37,8 @@ class ExtensionStore {
           id: 'tool_sandbox_exec',
           name: 'Exécution sandbox',
           description:
-              'Exécute du code isolé (Python/JS) dans le sandbox Aura pour les calculs et scripts.',
+              'Exécute du code isolé dans le sandbox Aura (Python, JS/Node, Bun, '
+              'TypeScript, Rust, React/JSX, HTML/CSS) pour les calculs et scripts.',
           kind: ExtensionKind.tool,
           icon: 'terminal',
           config: {'runtime': 'python', 'timeout_s': '30'},
@@ -88,10 +89,20 @@ class ExtensionStore {
           id: 'tool_browser',
           name: 'Ouvrir le navigateur',
           description:
-              'Ouvre une URL dans un navigateur Chromium embarqué (CEF) affiché '
+              'Ouvre une URL dans un navigateur Chromium embarqué (WebView2) affiché '
               'dans la conversation et le dock. Args: {"url":"https://..."}.',
           kind: ExtensionKind.tool,
           icon: 'public',
+          config: {},
+        ),
+        ExtensionItem(
+          id: 'tool_browser_preview',
+          name: 'Prévisualiser HTML/React',
+          description:
+              'Rendu à l\'écran d\'un composant HTML ou React dans le navigateur '
+              'embarqué. Args: {"code":"<jsx/html>","runtime":"react|html","title":"..."}.',
+          kind: ExtensionKind.tool,
+          icon: 'code',
           config: {},
         ),
         ExtensionItem(

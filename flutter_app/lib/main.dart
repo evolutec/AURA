@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:flutter_chromium_webview/flutter_chromium_webview.dart';
 
 import 'dart:convert';
 import 'dart:async';
@@ -15,6 +14,10 @@ import 'dart:ffi' hide Size;
 import 'ffi/ffi_bindings.dart';
 import 'llama_server.dart';
 import 'logger.dart';
+import 'services/app_ffi.dart';
+import 'services/speech_service.dart';
+import 'state/chat_controller.dart';
+import 'state/app_state.dart';
 import 'desktop/desktop_service.dart';
 import 'settings_shell.dart';
 import 'Parametres/Parametres/settings_colors.dart';
@@ -45,17 +48,6 @@ void main() async {
   AppLogger.info('Application started');
   if (isDesktop) {
     await desktopService.init();
-  }
-  final cacheDir = await getApplicationSupportDirectory();
-  try {
-    final cefReady = await ChromiumWebViewController.initialize(
-      cachePath: cacheDir.path,
-    );
-    if (!cefReady) {
-      AppLogger.error('Failed to initialize Chromium runtime');
-    }
-  } catch (e) {
-    AppLogger.error('Chromium init failed: $e');
   }
   runApp(const AuraApp());
 }
@@ -156,7 +148,9 @@ class _AuraAppState extends State<AuraApp> {
         appearance = AppearanceSettings.fromJson(
           Map<String, dynamic>.from(jsonDecode(raw) as Map),
         );
-      } catch (_) {}
+      } catch (e) {
+        AppLogger.error('load appearance failed: $e');
+      }
     }
     final profile = prefs.getInt('themeProfile') ?? 1;
     setState(() {
@@ -293,20 +287,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool _sidebarExpanded = true;
   final TextEditingController _textController = TextEditingController();
+  final SpeechService _speech = SpeechService();
   final FocusNode _composerFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   final ScrollController _dockScrollController = ScrollController();
-  final List<ChatMessage> _messages = [];
-  final List<ToolRun> _toolDock = [];
+  final ChatController _chat = ChatController();
+  List<ChatMessage> get _messages => _chat.messages;
+  List<ToolRun> get _toolDock => _chat.toolDock;
   final Map<String, String> _pinned = {};
   ToolRun? _floating;
   bool _dockOpen = true;
-  final List<String> _attachments = [];
-  final Map<int, List<ChatMessage>> _chatMessages = {};
-  final List<String> _chatTitles = ['New Chat'];
-  int _currentChat = 0;
-  String get _chatTitle =>
-      _chatTitles.isEmpty ? 'New Chat' : _chatTitles[_currentChat];
+  double _dockWidth = 340;
+  List<String> get _attachments => _chat.attachments;
+  Map<int, List<ChatMessage>> get _chatMessages => _chat.chatMessages;
+  Map<int, List<ToolRun>> get _chatToolDocks => _chat.chatToolDocks;
+  List<String> get _chatTitles => _chat.chatTitles;
+  int get _currentChat => _chat.currentChat;
+  set _currentChat(int value) => _chat.currentChat = value;
+  String get _chatTitle => _chat.chatTitle;
   AgentProfile get _activeAgent => _agents.firstWhere(
     (agent) => agent.id == _selectedAgent,
     orElse: () => AgentProfile.defaults.first,
@@ -314,29 +312,44 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Pointer<Void>? _engine;
   Pointer<Void>? _session;
   String? _engineModelId;
-  String _selectedAgent = 'ask';
-  List<AgentProfile> _agents = AgentProfile.defaults;
-  String _selectedProvider = 'local';
-  String? _selectedModel;
-  List<CloudProvider> _cloudProviders = [];
-  String _modelsDir = 'C:\\Users\\evolu\\Documents\\LIA-X\\Models';
-  String _ramHeadroom = '512';
-  String _temperature = '0.7';
-  String _topP = '0.95';
-  String _topK = '40';
-  String _maxTokens = '512';
+  final AppState _app = AppState();
+  String get _selectedAgent => _app.selectedAgent;
+  set _selectedAgent(String v) => _app.selectedAgent = v;
+  List<AgentProfile> get _agents => _app.agents;
+  set _agents(List<AgentProfile> v) => _app.agents = v;
+  String get _selectedProvider => _app.selectedProvider;
+  set _selectedProvider(String v) => _app.selectedProvider = v;
+  String? get _selectedModel => _app.selectedModel;
+  set _selectedModel(String? v) => _app.selectedModel = v;
+  List<CloudProvider> get _cloudProviders => _app.cloudProviders;
+  set _cloudProviders(List<CloudProvider> v) => _app.cloudProviders = v;
+  String get _modelsDir => _app.modelsDir;
+  set _modelsDir(String v) => _app.modelsDir = v;
+  String get _ramHeadroom => _app.ramHeadroom;
+  set _ramHeadroom(String v) => _app.ramHeadroom = v;
+  String get _temperature => _app.temperature;
+  set _temperature(String v) => _app.temperature = v;
+  String get _topP => _app.topP;
+  set _topP(String v) => _app.topP = v;
+  String get _topK => _app.topK;
+  set _topK(String v) => _app.topK = v;
+  String get _maxTokens => _app.maxTokens;
+  set _maxTokens(String v) => _app.maxTokens = v;
   bool _reasoningEnabled = false;
-  bool _toolsEnabled = true;
+  bool get _toolsEnabled => _app.toolsEnabled;
+  set _toolsEnabled(bool v) => _app.toolsEnabled = v;
   bool _toolsAvailable = false;
   bool _isGenerating = false;
+  bool _voiceMode = false;
   bool _cancelRequested = false;
   final Map<String, String> _multiStatus = {};
   final Map<String, LlamaServerProcess> _multiServers = {};
   final Map<String, McpClient> _mcpClients = {};
   final Map<String, _ServerMeta> _serverMeta = {};
-  final Set<String> _loadedModels = {};
+  Set<String> get _loadedModels => _app.loadedModels;
   int _nextServerId = 1;
-  String _idleMinutes = '5';
+  String get _idleMinutes => _app.idleMinutes;
+  set _idleMinutes(String v) => _app.idleMinutes = v;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -357,6 +370,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_engine != null) auraEngineDispose(_engine!);
     _composerFocusNode.dispose();
     _scrollController.dispose();
+    _speech.dispose();
     super.dispose();
   }
 
@@ -369,72 +383,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _loadData();
     _loadPrefs();
     _loadChats();
+    _initSpeech();
   }
 
   Future<void> _loadPrefs() async {
+    await _app.load();
     final prefs = await SharedPreferences.getInstance();
-    var loadedAgents = _agents;
-    final rawAgents = prefs.getString('agents');
-    if (rawAgents != null) {
+    final rawServers = prefs.getString('servers');
+    if (rawServers != null && rawServers.isNotEmpty) {
       try {
-        final decoded = jsonDecode(rawAgents) as List<dynamic>;
-        final parsed = decoded
-            .whereType<Map<String, dynamic>>()
-            .map(AgentProfile.fromJson)
-            .where((agent) => agent.id.isNotEmpty && agent.name.isNotEmpty)
-            .toList();
-        if (parsed.isNotEmpty) loadedAgents = parsed;
-      } catch (_) {}
+        final decoded = jsonDecode(rawServers) as List<dynamic>;
+        for (final e in decoded) {
+          if (e is! Map) continue;
+          final model = e['model']?.toString();
+          final id = e['id'];
+          final port = e['port'];
+          if (model == null || id is! int || port is! int) continue;
+          _serverMeta[model] = _ServerMeta(
+            id: id,
+            port: port,
+            model: model,
+            mmproj: e['mmproj']?.toString(),
+            pid: e['pid'] as int?,
+          );
+          if (id >= _nextServerId) _nextServerId = id + 1;
+        }
+      } catch (e) {
+        AppLogger.error('load servers failed: $e');
+      }
     }
-    setState(() {
-      _agents = loadedAgents;
-      final savedAgent = prefs.getString('selectedAgent') ?? _selectedAgent;
-      _selectedAgent = _agents.any((agent) => agent.id == savedAgent)
-          ? savedAgent
-          : _agents.first.id;
-      _selectedProvider =
-          prefs.getString('selectedProvider') ?? _selectedProvider;
-      _selectedModel = prefs.getString('selectedModel');
-      _modelsDir = prefs.getString('modelsDir') ?? _modelsDir;
-      _ramHeadroom = prefs.getString('ramHeadroom') ?? _ramHeadroom;
-      _temperature = prefs.getString('temperature') ?? _temperature;
-      _topP = prefs.getString('topP') ?? _topP;
-      _topK = prefs.getString('topK') ?? _topK;
-      _maxTokens = prefs.getString('maxTokens') ?? _maxTokens;
-      _idleMinutes = prefs.getString('idleMinutes') ?? _idleMinutes;
-      _sidebarExpanded = prefs.getBool('sidebarExpanded') ?? _sidebarExpanded;
-      _toolsEnabled = true;
-      final rawLoaded = prefs.getString('loaded_models');
-      if (rawLoaded != null && rawLoaded.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(rawLoaded) as List<dynamic>;
-          _loadedModels
-            ..clear()
-            ..addAll(decoded.map((e) => e.toString()));
-        } catch (_) {}
-      }
-      final rawServers = prefs.getString('servers');
-      if (rawServers != null && rawServers.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(rawServers) as List<dynamic>;
-          for (final e in decoded) {
-            if (e is! Map) continue;
-            final model = e['model']?.toString();
-            final id = e['id'];
-            final port = e['port'];
-            if (model == null || id is! int || port is! int) continue;
-            _serverMeta[model] = _ServerMeta(
-              id: id,
-              port: port,
-              model: model,
-              mmproj: e['mmproj']?.toString(),
-              pid: e['pid'] as int?,
-            );
-            if (id >= _nextServerId) _nextServerId = id + 1;
-          }
-        } catch (_) {}
-      }
-    });
+    if (mounted) setState(() {});
     _cloudProviders = await CloudProviderStore().load();
     await _refreshToolsAvailability();
     _restoreServers();
@@ -510,20 +488,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _savePrefs() async {
+    await _app.save();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('selectedAgent', _selectedAgent);
-    await prefs.setString('selectedProvider', _selectedProvider);
-    if (_selectedModel != null)
-      await prefs.setString('selectedModel', _selectedModel!);
-    await prefs.setString('modelsDir', _modelsDir);
-    await prefs.setString('ramHeadroom', _ramHeadroom);
-    await prefs.setString('temperature', _temperature);
-    await prefs.setString('topP', _topP);
-    await prefs.setString('topK', _topK);
-    await prefs.setString('maxTokens', _maxTokens);
-    await prefs.setString('idleMinutes', _idleMinutes);
-    await prefs.setBool('sidebarExpanded', _sidebarExpanded);
-    await prefs.setString('loaded_models', jsonEncode(_loadedModels.toList()));
     await prefs.setString(
       'servers',
       jsonEncode(_serverMeta.values.map((m) => m.toJson()).toList()),
@@ -551,80 +517,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadChats() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('chats');
-    if (raw == null) return;
-    try {
-      final data = jsonDecode(raw) as Map<String, dynamic>;
-      final chats = (data['chats'] as List).cast<Map<String, dynamic>>();
-      setState(() {
-        _chatTitles
-          ..clear()
-          ..addAll(chats.map((c) => c['title'] as String));
-        _chatMessages.clear();
-        for (var i = 0; i < chats.length; i++) {
-          final msgs = (chats[i]['messages'] as List)
-              .cast<Map<String, dynamic>>();
-          _chatMessages[i] = msgs
-              .map(
-                (m) => ChatMessage(
-                  isUser: m['isUser'] as bool? ?? true,
-                  text: m['text'] as String? ?? '',
-                  tokensPerSec: (m['tps'] as num?)?.toDouble(),
-                ),
-              )
-              .toList();
-        }
-        _currentChat = (data['current'] as int?) ?? 0;
-        if (_currentChat >= _chatTitles.length) _currentChat = 0;
-        _messages
-          ..clear()
-          ..addAll(_chatMessages[_currentChat] ?? []);
-      });
-    } catch (_) {}
+    await _chat.load();
+    if (mounted) setState(() {});
   }
 
   void _saveChats() {
-    SharedPreferences.getInstance().then((prefs) {
-      final chats = <Map<String, dynamic>>[];
-      for (var i = 0; i < _chatTitles.length; i++) {
-        final msgs = i == _currentChat ? _messages : (_chatMessages[i] ?? []);
-        chats.add({
-          'title': _chatTitles[i],
-          'messages': msgs
-              .map(
-                (m) => {
-                  'isUser': m.isUser,
-                  'text': m.text,
-                  'tps': (m.tokensPerSec?.isFinite ?? false)
-                      ? m.tokensPerSec
-                      : null,
-                },
-              )
-              .toList(),
-        });
-      }
-      try {
-        prefs.setString(
-          'chats',
-          jsonEncode({'chats': chats, 'current': _currentChat}),
-        );
-      } catch (e) {
-        AppLogger.error('save chats failed: $e');
-      }
-    });
+    _chat.save();
   }
 
   void _loadData() {
-    try {
-      setState(() {
-        _version = auraVersion();
-        _models = json.decode(auraCatalogCompatibleJson());
-        _hardware = json.decode(auraHardwareJson());
-      });
-    } catch (e) {
-      setState(() => _version = 'Error: $e');
-    }
+    final data = AppFfi.load();
+    setState(() {
+      _version = data.version;
+      _models = data.models;
+      _hardware = data.hardware;
+    });
   }
 
   SettingsColors get _palette =>
@@ -704,13 +611,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // ---- Right dock: sessions d'outils détachées (terminal/sandbox) ----
   Widget _buildToolDock() {
-    return Container(
-      width: 340,
-      decoration: BoxDecoration(
-        color: _panel,
-        border: Border(left: BorderSide(color: _border)),
-      ),
-      child: Column(
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        MouseRegion(
+          cursor: SystemMouseCursors.resizeLeftRight,
+          child: GestureDetector(
+            onPanUpdate: (d) => setState(
+              () => _dockWidth = (_dockWidth - d.delta.dx).clamp(280.0, 900.0),
+            ),
+            onPanEnd: (_) => _savePrefs(),
+            child: Container(
+              width: 6,
+              color: Colors.transparent,
+            ),
+          ),
+        ),
+        Container(
+          width: _dockWidth,
+          decoration: BoxDecoration(
+            color: _panel,
+            border: Border(left: BorderSide(color: _border)),
+          ),
+          child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
@@ -835,6 +758,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   minHeight: 22,
                                 ),
                               ),
+                            if (r.kind == 'sandbox')
+                              IconButton(
+                                icon: Icon(
+                                  Icons.visibility,
+                                  size: 13,
+                                  color: _muted,
+                                ),
+                                onPressed: () => _previewSandboxCode(r),
+                                tooltip: 'Prévisualiser',
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 22,
+                                  minHeight: 22,
+                                ),
+                              ),
                             IconButton(
                               icon: Icon(
                                 Icons.close,
@@ -904,6 +843,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ],
       ),
+        ),
+      ],
     );
   }
 
@@ -957,68 +898,93 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    if (_toolDock.isNotEmpty)
-                      IconButton(
-                        icon: Icon(
-                          _dockOpen ? Icons.chevron_right : Icons.terminal,
-                          size: 18,
-                          color: _accent,
-                        ),
-                        onPressed: () => setState(() => _dockOpen = !_dockOpen),
-                        tooltip: _dockOpen
-                            ? 'Masquer les outils'
-                            : 'Afficher les outils',
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    DropdownButton<String>(
-                      value: widget.lang,
-                      dropdownColor: _panel2,
-                      underline: const SizedBox(),
-                      icon: Icon(
-                        Icons.keyboard_arrow_down,
-                        size: 16,
-                        color: _white70,
-                      ),
-                      items: _languages
-                          .map(
-                            (l) => DropdownMenuItem<String>(
-                              value: l.$1,
-                              child: Text(
-                                l.$2,
-                                style: TextStyle(color: _text, fontSize: 13),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: Icon(
+                                _voiceMode ? Icons.mic : Icons.mic_none,
+                                size: 18,
+                                color: _voiceMode ? _accent : _muted,
                               ),
+                              onPressed: () =>
+                                  setState(() => _voiceMode = !_voiceMode),
+                              tooltip: 'Mode vocal',
                             ),
-                          )
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) widget.onSetLang(v);
-                      },
+                            IconButton(
+                              icon: Icon(
+                                _dockOpen ? Icons.chevron_right : Icons.terminal,
+                                size: 18,
+                                color: _accent,
+                              ),
+                              onPressed: () =>
+                                  setState(() => _dockOpen = !_dockOpen),
+                              tooltip: _dockOpen
+                                  ? 'Masquer les outils'
+                                  : 'Afficher les outils',
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            DropdownButton<String>(
+                              value: widget.lang,
+                              dropdownColor: _panel2,
+                              underline: const SizedBox(),
+                              icon: Icon(
+                                Icons.keyboard_arrow_down,
+                                size: 16,
+                                color: _white70,
+                              ),
+                              items: _languages
+                                  .map(
+                                    (l) => DropdownMenuItem<String>(
+                                      value: l.$1,
+                                      child: Text(
+                                        l.$2,
+                                        style: TextStyle(
+                                          color: _text,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) widget.onSetLang(v);
+                              },
+                            ),
+                            const SizedBox(width: 16),
+                            IconButton(
+                              icon: Icon(
+                                widget.isDark
+                                    ? Icons.brightness_4
+                                    : Icons.brightness_2,
+                                size: 20,
+                              ),
+                              color: _white70,
+                              onPressed: widget.onToggleTheme,
+                              tooltip: widget.isDark
+                                  ? AppLocalizations.of(context)!.lightMode
+                                  : AppLocalizations.of(context)!.darkMode,
+                            ),
+                            if (isDesktop) ...[
+                              const SizedBox(width: 8),
+                              IconButton(
+                                icon: const Icon(Icons.minimize, size: 20),
+                                color: _white70,
+                                onPressed: () => desktopService.minimize(),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.close, size: 20),
+                                color: _white70,
+                                onPressed: () => desktopService.close(),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 16),
-                    IconButton(
-                      icon: Icon(
-                        widget.isDark ? Icons.brightness_4 : Icons.brightness_2,
-                        size: 20,
-                      ),
-                      color: _white70,
-                      onPressed: widget.onToggleTheme,
-                      tooltip: widget.isDark
-                          ? AppLocalizations.of(context)!.lightMode
-                          : AppLocalizations.of(context)!.darkMode,
-                    ),
-                    if (isDesktop) ...[
-                      const SizedBox(width: 8),
-                      IconButton(
-                        icon: const Icon(Icons.minimize, size: 20),
-                        color: _white70,
-                        onPressed: () => desktopService.minimize(),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close, size: 20),
-                        color: _white70,
-                        onPressed: () => desktopService.close(),
-                      ),
-                    ],
                   ],
                 ),
               );
@@ -1037,123 +1003,98 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           padding: const EdgeInsets.all(32),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
+            child: LayoutBuilder(
+              builder: (context, c) {
+                final wide = c.maxWidth > 520;
+                final logo = Container(
                   width: 72,
                   height: 72,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: _accent.withOpacity(0.12),
                     borderRadius: BorderRadius.circular(22),
-                    border: Border.all(
-                      color: _accent.withOpacity(0.25),
-                    ),
+                    border: Border.all(color: _accent.withOpacity(0.25)),
                   ),
                   child: Image.asset('assets/logo.jpg'),
-                ),
-                const SizedBox(height: 24),
-                Text(
-                  AppLocalizations.of(context)!.welcome,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 36,
-                    height: 1.2,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.6,
-                    color: _text,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  AppLocalizations.of(context)!.tagline,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 18, color: _muted),
-                ),
-                const SizedBox(height: 28),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 11,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _panel,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: _border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.memory,
-                        size: 16,
-color: _accent,
-                  ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${_models.length} ${AppLocalizations.of(context)!.models.toLowerCase()}',
-                        style: TextStyle(fontSize: 18, color: _muted),
+                );
+                final textBlock = Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      AppLocalizations.of(context)!.welcome,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 36,
+                        height: 1.2,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.6,
+                        color: _text,
                       ),
-                      const SizedBox(width: 14),
-                      Container(
-                        width: 4,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: _border,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Text(
-                        '${AppLocalizations.of(context)!.core} $_version',
-                        style: TextStyle(fontSize: 18, color: _muted),
-                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      AppLocalizations.of(context)!.tagline,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 18, color: _muted),
+                    ),
+                  ],
+                );
+                final body = Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (wide)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [logo, const SizedBox(width: 24), Flexible(child: textBlock)],
+                      )
+                    else ...[
+                      logo,
+                      const SizedBox(height: 24),
+                      textBlock,
                     ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Text(
-                  AppLocalizations.of(context)!.startWith,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    color: _muted,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: _activeAgent.quickPrompts.isNotEmpty
-                      ? _activeAgent.quickPrompts
-                            .map(
-                              (prompt) => _suggestionChip(
-                                prompt,
-                                Icons.flash_on_outlined,
-                              ),
-                            )
-                            .toList()
-                      : [
-                          _suggestionChip(
-                            AppLocalizations.of(context)!.suggestExplain,
-                            Icons.lightbulb_outline,
-                          ),
-                          _suggestionChip(
-                            AppLocalizations.of(context)!.suggestWrite,
-                            Icons.edit_note,
-                          ),
-                          _suggestionChip(
-                            AppLocalizations.of(context)!.suggestCode,
-                            Icons.code,
-                          ),
+                    const SizedBox(height: 28),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                      decoration: BoxDecoration(
+                        color: _panel,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: _border),
+                      ),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Icon(Icons.memory, size: 16, color: _accent),
+                          Text('${_models.length} ${AppLocalizations.of(context)!.models.toLowerCase()}', style: TextStyle(fontSize: 18, color: _muted)),
+                          Container(width: 4, height: 4, decoration: BoxDecoration(color: _border, shape: BoxShape.circle)),
+                          Text('${AppLocalizations.of(context)!.core} $_version', style: TextStyle(fontSize: 18, color: _muted)),
                         ],
-                ),
-              ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    Text(AppLocalizations.of(context)!.startWith, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: _muted)),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: _activeAgent.quickPrompts.isNotEmpty
+                          ? _activeAgent.quickPrompts.map((prompt) => _suggestionChip(prompt, Icons.flash_on_outlined)).toList()
+                          : [
+                              _suggestionChip(AppLocalizations.of(context)!.suggestExplain, Icons.lightbulb_outline),
+                              _suggestionChip(AppLocalizations.of(context)!.suggestWrite, Icons.edit_note),
+                              _suggestionChip(AppLocalizations.of(context)!.suggestCode, Icons.code),
+                            ],
+                    ),
+                  ],
+                );
+                return body;
+              },
             ),
-          ),
         ),
+      ),
       );
     }
     return ListView.builder(
@@ -1168,6 +1109,7 @@ color: _accent,
           colors: _palette,
           onRegenerate: () => _regenerate(index),
           onDetachTool: m.isUser ? null : (r) => _detachTool(index, r),
+          onPreviewCode: m.isUser ? null : (code, runtime) => _previewCode(code, runtime),
         );
       },
     );
@@ -1223,6 +1165,8 @@ color: _accent,
       onSend: _sendMessage,
       onStop: _stopGeneration,
       onAttach: _attachContext,
+      onVoiceInput: _toggleVoiceInput,
+      voiceListening: _speech.isListening,
       attachments: _attachments,
       onRemoveAttachment: _removeAttachment,
       selectorRow: _buildSelectorRow(),
@@ -1314,7 +1258,8 @@ color: _accent,
           .map((f) => f.path.split(Platform.pathSeparator).last)
           .where((n) => !n.toLowerCase().contains('mmproj'))
           .toList();
-    } catch (_) {
+    } catch (e) {
+      AppLogger.error('list installed models failed: $e');
       return [];
     }
   }
@@ -1367,14 +1312,67 @@ color: _accent,
     return (u == null || u.isEmpty) ? null : u;
   }
 
+  void _previewSandboxCode(ToolRun run) {
+    final code = run.input.trim();
+    if (code.isEmpty) return;
+    String runtime = 'js';
+    final lower = code.toLowerCase();
+    if (lower.contains('<html') || lower.contains('<!doctype')) {
+      runtime = 'html';
+    } else if (lower.contains('react') || lower.contains('jsx')) {
+      runtime = 'react';
+    }
+    _previewCode(code, runtime);
+  }
+
+  Future<void> _previewCode(String code, String runtime) async {
+    if (code.trim().isEmpty) return;
+    final url = await ToolRunner.buildPreviewUrl(code, runtime, title: 'Preview $runtime');
+    setState(() {
+      final idx = _toolDock.indexWhere((d) => d.kind == 'browser');
+      if (idx >= 0) {
+        final prev = _toolDock[idx];
+        _toolDock[idx] = ToolRun(
+          name: 'tool_browser_preview',
+          input: code,
+          output: 'Preview prêt: $runtime',
+          ok: true,
+          kind: 'browser',
+          sessionId: prev.sessionId,
+          pinned: true,
+          url: url,
+        );
+      } else {
+        _toolDock.add(ToolRun(
+          name: 'tool_browser_preview',
+          input: code,
+          output: 'Preview prêt: $runtime',
+          ok: true,
+          kind: 'browser',
+          sessionId: 's_${DateTime.now().microsecondsSinceEpoch}',
+          pinned: true,
+          url: url,
+        ));
+      }
+      _dockOpen = true;
+    });
+    _scrollDockToBottom();
+  }
+
   String _toolKind(String name) {
     if (name.contains('terminal') ||
         name.contains('shell') ||
         name.contains('bash')) {
       return 'terminal';
     }
-    if (name.contains('sandbox') || name.contains('python')) return 'sandbox';
-    if (name.contains('browser')) return 'browser';
+    if (name.contains('sandbox') ||
+        name.contains('python') ||
+        name.contains('preview')) {
+      return 'sandbox';
+    }
+    if (name.contains('browser') && !name.contains('playwright')) {
+      return 'browser';
+    }
     if (name.contains('clipboard')) return 'clipboard';
     if (name.contains('process')) return 'process';
     if (name.contains('fs_list') || name.contains('file')) return 'fs';
@@ -1405,6 +1403,11 @@ color: _accent,
     }
     b.writeln('Si une session est épinglée, utilise TOUJOURS son "session" '
         'pour la suite des commandes de ce type.');
+    if ((_pinned['browser'] ?? '').isNotEmpty) {
+      b.writeln('AVANT de répondre à toute action impliquant le navigateur, '
+          'appelle TOUJOURS tool_browser_observe avec session="${_pinned['browser']}" '
+          'pour connaître l\'état actuel de la page.');
+    }
     return b.toString();
   }
 
@@ -1499,6 +1502,21 @@ color: _accent,
     });
   }
 
+  Future<void> _initSpeech() => _speech.init();
+
+  Future<void> _toggleVoiceInput() => _speech.toggle(
+        onText: (words) {
+          _textController.text = words;
+          _textController.selection = TextSelection.fromPosition(
+            TextPosition(offset: _textController.text.length),
+          );
+        },
+        onListeningChanged: () {
+          if (mounted) setState(() {});
+        },
+        onUnavailable: () => _showBanner('Reconnaissance vocale indisponible.'),
+      );
+
   void _sendMessage() async {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
@@ -1532,6 +1550,7 @@ color: _accent,
       List<ToolRun>? runs,
     }) async {
       runs ??= <ToolRun>[];
+      if (!mounted) return;
       String? lastToolOutput;
       String lastToolKind = '';
       final effPrompt = promptOverride ?? prompt;
@@ -1565,19 +1584,22 @@ color: _accent,
             systemPrompt: sys,
             history: effHistory,
           );
+          if (!mounted) return;
           var call = ToolRunner.extractToolCall(probe);
-          if (call == null && depth == 0) {
-            final detected = _extractUrl(probe);
-            if (detected != null) {
-              call = (name: 'tool_browser', args: {'url': detected});
-              AppLogger.info('FALLBACK browser url=$detected');
-            }
-          }
+if (call == null && depth == 0) {
+  final detected = _extractUrl(probe);
+  if (detected != null) {
+    call = (name: 'tool_browser', args: {'url': detected});
+    AppLogger.info('FALLBACK browser url=$detected');
+  }
+}
           AppLogger.info(
-              'PROBE call=${call?.name} args=${call?.args} text=${probe.replaceAll('\n', ' ').substring(0, probe.length > 160 ? 160 : probe.length)}');
+              'PROBE call=${call?.name ?? '-'} args=${call?.args ?? '-'} text=${probe.replaceAll('\n', ' ').substring(0, probe.length > 160 ? 160 : probe.length)}');
           if (call != null) {
             _showBanner('Outil: ${call.name}...');
             final kind = _toolKind(call.name);
+            final isPublicBrowser =
+                kind == 'browser' && call.name != 'tool_browser_preview';
             final pinnedSession = _pinned[kind];
             final sessionId = kind == 'browser'
                 ? (_browserSessionId() ??
@@ -1588,15 +1610,51 @@ color: _accent,
               if (kind == 'terminal' || kind == 'sandbox' || kind == 'browser')
                 'session': sessionId,
             };
-            final res = await _executeToolCall(call.name, callArgs);
+            final res = isPublicBrowser
+                ? await _executeToolCall('tool_browser_playwright', {
+                    'action': 'navigate',
+                    'url': _normUrl(call.args['url'] ?? ''),
+                    'session': sessionId,
+                  })
+                : await _executeToolCall(call.name, callArgs);
+            if (!mounted) return;
+            AppLogger.request(call.name, call.args.toString());
+            AppLogger.response(call.name, res.output);
             AppLogger.info(
                 'TOOL ${call.name} ok=${res.ok} out=${res.output.replaceAll('\n', ' ').substring(0, res.output.length > 200 ? 200 : res.output.length)}');
             final inputSummary = _toolInputSummary(call.name, call.args);
             lastToolOutput = res.output;
-            lastToolKind = kind;
+            lastToolKind = isPublicBrowser ? 'other' : kind;
 
-            if (kind == 'browser') {
-              final url = _normUrl(call.args['url'] ?? '');
+            if (isPublicBrowser) {
+              runs.add(
+                ToolRun(
+                  name: 'tool_browser_playwright',
+                  input: call.args['url'] ?? '',
+                  output: res.output,
+                  ok: res.ok,
+                  kind: 'other',
+                  sessionId: sessionId,
+                  pinned: false,
+                ),
+              );
+              if (modelIndex < _messages.length) {
+                _messages[modelIndex] = ChatMessage(
+                  isUser: false,
+                  text: _messages[modelIndex].text,
+                  toolRuns: List.of(runs),
+                );
+                setState(() {});
+                _scrollToBottom();
+              }
+            } else if (kind == 'browser') {
+              final url = call.name == 'tool_browser_preview'
+                  ? await ToolRunner.buildPreviewUrl(
+                      call.args['code'] ?? '',
+                      call.args['runtime'] ?? 'react',
+                      title: (call.args['title'] ?? 'Preview').trim(),
+                    )
+                  : _normUrl(call.args['url'] ?? '');
               if (_floating != null && _floating!.kind == 'browser') {
                 _floating = ToolRun(
                   name: call.name,
@@ -1709,7 +1767,7 @@ color: _accent,
         history: effHistory,
         images: imagePaths,
         onDelta: (delta) {
-          if (_cancelRequested) return;
+          if (!mounted || _cancelRequested) return;
           if (modelIndex >= _messages.length) return;
           _messages[modelIndex] = ChatMessage(
             isUser: false,
@@ -1720,6 +1778,7 @@ color: _accent,
           _scrollToBottom();
         },
       );
+      if (!mounted) return;
       if (_cancelRequested) {
         setState(() => _isGenerating = false);
         return;
@@ -1759,10 +1818,29 @@ color: _accent,
           tokensPerSec: tps,
           toolRuns: runs,
         );
+        if (_voiceMode && finalText.trim().isNotEmpty) {
+          _speech.speak(finalText);
+        }
       }
       setState(() {});
       _scrollToBottom();
       setState(() => _isGenerating = false);
+    }
+
+    if (_selectedModel == null || !_loadedModels.contains(_selectedModel)) {
+      final running = _multiServers.entries
+          .where((e) => e.value.isRunning && _loadedModels.contains(e.key))
+          .map((e) => e.key)
+          .toList();
+      if (running.isNotEmpty) {
+        _selectedModel = running.first;
+        _savePrefs();
+      } else {
+        setState(() => _isGenerating = false);
+        _setMessageText(modelIndex, "Aucun modèle chargé.");
+        _showBanner("Chargez un modèle local dans Paramètres > Modèles locaux.");
+        return;
+      }
     }
 
     final server = _multiServers[_selectedModel];
@@ -1795,10 +1873,33 @@ color: _accent,
       }
     }
 
+    if (_selectedModel == null || !_loadedModels.contains(_selectedModel)) {
+      if (_selectedModel == null) {
+        final running = _multiServers.entries
+            .where((e) => e.value.isRunning && _loadedModels.contains(e.key))
+            .map((e) => e.key)
+            .toList();
+        if (running.isNotEmpty) {
+          _selectedModel = running.first;
+          _savePrefs();
+        } else {
+          setState(() => _isGenerating = false);
+          _setMessageText(modelIndex, "Aucun modèle chargé.");
+          _showBanner("Chargez un modèle local dans Paramètres > Modèles locaux.");
+          return;
+        }
+      } else {
+        setState(() => _isGenerating = false);
+        _setMessageText(modelIndex, "Aucun modèle chargé.");
+        _showBanner("Chargez un modèle local dans Paramètres > Modèles locaux.");
+        return;
+      }
+    }
+
     if (_selectedModel == null) {
       setState(() => _isGenerating = false);
-      _setMessageText(modelIndex, "Aucun modèle sélectionné.");
-      _showBanner("Sélectionnez un modèle avant de générer.");
+      _setMessageText(modelIndex, "Aucun modèle chargé.");
+      _showBanner("Chargez un modèle local dans Paramètres > Modèles locaux.");
       return;
     }
 
@@ -1836,6 +1937,7 @@ color: _accent,
         mmprojPath: mmproj,
         port: meta.port,
       );
+      if (!mounted) return;
       _serverMeta[_selectedModel!] = _ServerMeta(
         id: meta.id,
         port: meta.port,
@@ -1872,6 +1974,7 @@ color: _accent,
       _setMessageText(modelIndex, "Error: $e");
       _showBanner("Error: $e");
     }
+    if (!mounted) return;
     setState(() => _isGenerating = false);
     _saveChats();
     _savePrefs();
@@ -1970,7 +2073,9 @@ color: _accent,
           buffer.writeln(content);
           buffer.writeln('--- Fin: $name ---');
           continue;
-        } catch (_) {}
+        } catch (e) {
+          AppLogger.error('read attachment failed: $e');
+        }
       }
       buffer.writeln('[Pièce jointe: $name]');
     }
@@ -1997,6 +2102,7 @@ color: _accent,
     ToolRunner.resetSessions();
     setState(() {
       _chatMessages[_currentChat] = List.of(_messages);
+      _chatToolDocks[_currentChat] = List.of(_toolDock);
       _messages.clear();
       _toolDock.clear();
       _pinned.clear();
@@ -2013,10 +2119,14 @@ color: _accent,
     _resetServerCaches();
     setState(() {
       _chatMessages[_currentChat] = List.of(_messages);
+      _chatToolDocks[_currentChat] = List.of(_toolDock);
       _currentChat = index;
       _messages
         ..clear()
         ..addAll(_chatMessages[index] ?? []);
+      _toolDock
+        ..clear()
+        ..addAll(_chatToolDocks[index] ?? []);
     });
   }
 
@@ -2024,16 +2134,22 @@ color: _accent,
     setState(() {
       _chatMessages.remove(index);
       final newMap = <int, List<ChatMessage>>{};
+      final newDockMap = <int, List<ToolRun>>{};
       _chatMessages.forEach((k, v) {
         if (k < index) {
           newMap[k] = v;
+          if (_chatToolDocks.containsKey(k)) newDockMap[k] = _chatToolDocks[k]!;
         } else if (k > index) {
           newMap[k - 1] = v;
+          if (_chatToolDocks.containsKey(k)) newDockMap[k - 1] = _chatToolDocks[k]!;
         }
       });
       _chatMessages
         ..clear()
         ..addAll(newMap);
+      _chatToolDocks
+        ..clear()
+        ..addAll(newDockMap);
       _chatTitles.removeAt(index);
       if (_currentChat > index) _currentChat--;
       if (_currentChat >= _chatTitles.length)
@@ -2087,6 +2203,7 @@ color: _accent,
       ),
     );
     if (newTitle != null && newTitle.isNotEmpty) {
+      if (!mounted) return;
       setState(() => _chatTitles[index] = newTitle);
       _saveChats();
     }
@@ -2136,7 +2253,9 @@ color: _accent,
             ));
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        AppLogger.error('mcp list tools failed: $e');
+      }
     }
     return result;
   }
@@ -2223,6 +2342,13 @@ color: _accent,
         (_selectedModel != null && modelItems.contains(_selectedModel))
             ? _selectedModel
             : (modelItems.isNotEmpty ? modelItems.first : null);
+    if (_selectedModel == null && modelValue != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _selectedModel != null) return;
+        setState(() => _selectedModel = modelValue);
+        _savePrefs();
+      });
+    }
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -2304,7 +2430,8 @@ color: _accent,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Flexible(
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 190),
                 child: Text(
                   modelValue ?? l.select,
                   maxLines: 1,
@@ -2313,13 +2440,13 @@ color: _accent,
                 ),
               ),
               const SizedBox(width: 2),
-              Icon(Icons.keyboard_arrow_down, size: 16, color: _white70),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
+               Icon(Icons.keyboard_arrow_down, size: 16, color: _white70),
+             ],
+           ),
+         ),
+       ],
+     );
+   }
 
   Widget _buildChip({
     required String tooltip,

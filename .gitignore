@@ -84,5 +84,8 @@ Analyses/
 # Kilo
 .kilo/
 
+# Node (pont Playwright)
+node_modules/
+
 # Keep pubspec.lock for apps
 !pubspec.lock

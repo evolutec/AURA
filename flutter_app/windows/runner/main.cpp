@@ -2,19 +2,11 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
-#include "flutter_chromium_webview/flutter_chromium_webview_plugin_c_api.h"
 #include "flutter_window.h"
 #include "utils.h"
 
-extern "C" __declspec(dllexport) int RunWinMain(
-    HINSTANCE instance, wchar_t* command_line, int show_command,
-    void* sandbox_info, void* version_info) {
-  // Start CEF sub-processes: MUST be the first thing in wWinMain.
-  const int cef_exit = FlutterChromiumWebviewExecuteProcess(sandbox_info);
-  if (cef_exit >= 0) {
-    return cef_exit;
-  }
-
+int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prev_instance,
+                      wchar_t* command_line, int show_command) {
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
