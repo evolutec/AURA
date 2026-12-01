@@ -13,6 +13,8 @@ class FloatingToolWindow extends StatefulWidget {
   final SettingsColors colors;
   final VoidCallback onRedock;
   final VoidCallback onClose;
+  final Key? browserKey;
+  final void Function(String sessionId, String url)? onBrowserUrlChanged;
 
   const FloatingToolWindow({
     super.key,
@@ -20,6 +22,8 @@ class FloatingToolWindow extends StatefulWidget {
     required this.colors,
     required this.onRedock,
     required this.onClose,
+    this.browserKey,
+    this.onBrowserUrlChanged,
   });
 
   @override
@@ -53,9 +57,11 @@ class _FloatingToolWindowState extends State<FloatingToolWindow> {
     final run = widget.run;
     if (run.kind == 'browser' && run.url.isNotEmpty) {
       return BrowserView(
-        key: ValueKey('float_${run.sessionId}'),
+        key: widget.browserKey,
         url: run.url,
         sessionId: run.sessionId,
+        onUrlChanged: (url) =>
+            widget.onBrowserUrlChanged?.call(run.sessionId, url),
       );
     }
     return Container(

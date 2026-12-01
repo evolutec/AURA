@@ -89,8 +89,8 @@ class ExtensionStore {
           id: 'tool_browser',
           name: 'Ouvrir le navigateur',
           description:
-              'Ouvre une URL dans un navigateur Chromium embarqué (WebView2) affiché '
-              'dans la conversation et le dock. Args: {"url":"https://..."}.',
+              'Ouvre une URL dans le navigateur WebView2 du dock. '
+              'Args: {"url":"https://..."}.',
           kind: ExtensionKind.tool,
           icon: 'public',
           config: {},
@@ -109,8 +109,8 @@ class ExtensionStore {
           id: 'tool_browser_playwright',
           name: 'Playwright Browser',
           description:
-              'Pilote un navigateur Chromium via Playwright (CDP) avec actions '
-              'régies : navigate, click, fill, screenshot, evaluate, waitFor. '
+              'Pilote la page WebView2 du dock via Playwright (CDP) : '
+              'observe, navigate, click, fill, screenshot, evaluate, wait_for, url. '
               'Args: {"action":"navigate","url":"https://..."} ou {"action":"click","selector":"..."}.',
           kind: ExtensionKind.tool,
           icon: 'public',
@@ -144,8 +144,34 @@ class ExtensionStore {
       var changed = kept.length != list.length;
       list.clear();
       list.addAll(kept);
+      final oldBrowserDescriptions = {
+        'tool_browser': 'Ouvre une URL dans un navigateur Chromium embarqué '
+            '(WebView2) affiché dans la conversation et le dock. '
+            'Args: {"url":"https://..."}.',
+        'tool_browser_playwright': 'Pilote un navigateur Chromium via '
+            'Playwright (CDP) avec actions régies : navigate, click, fill, '
+            'screenshot, evaluate, waitFor. Args: '
+            '{"action":"navigate","url":"https://..."} ou '
+            '{"action":"click","selector":"..."}.',
+      };
+      final defaults = defaultTools();
+      for (var i = 0; i < list.length; i++) {
+        final item = list[i];
+        if (oldBrowserDescriptions[item.id] != item.description) continue;
+        final updated = defaults.firstWhere((d) => d.id == item.id);
+        list[i] = ExtensionItem(
+          id: item.id,
+          name: item.name,
+          description: updated.description,
+          kind: item.kind,
+          icon: item.icon,
+          enabled: item.enabled,
+          config: item.config,
+        );
+        changed = true;
+      }
       final existing = list.map((e) => e.id).toSet();
-      for (final def in defaultTools()) {
+      for (final def in defaults) {
         if (existing.contains(def.id)) continue;
         list.add(def);
         changed = true;

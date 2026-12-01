@@ -27,6 +27,17 @@ class ToolRun {
     this.url = '',
   });
 
+  ToolRun withUrl(String value) => ToolRun(
+        name: name,
+        input: input,
+        output: output,
+        ok: ok,
+        kind: kind,
+        sessionId: sessionId,
+        pinned: pinned,
+        url: value,
+      );
+
   Map<String, dynamic> toJson() => {
         'name': name,
         'input': input,

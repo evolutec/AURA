@@ -10,7 +10,7 @@ try {
 const readline = require('readline');
 
 let browser = null;
-let page = null;
+let debugPort = null;
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + '\n');
@@ -20,46 +20,38 @@ function fail(id, msg) {
   send({ id, ok: false, error: msg });
 }
 
-async function ensureBrowser() {
-  if (browser) return browser;
-  const opts = { headless: false };
-  try {
-    browser = await chromium.launch({ ...opts, channel: 'msedge' });
-  } catch (_) {
-    browser = await chromium.launch(opts);
+async function getPage(args) {
+  const port = Number(args.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !args.marker) {
+    throw new Error('Session WebView2 ou port CDP manquant');
   }
-  return browser;
-}
-
-function samePage(cur, want) {
-  if (!want) return true;
-  if (!cur || cur === 'about:blank') return false;
-  try {
-    const c = new URL(cur);
-    const w = new URL(want);
-    return (
-      c.origin === w.origin &&
-      c.pathname.replace(/\/$/, '') === w.pathname.replace(/\/$/, '')
-    );
-  } catch (_) {
-    return cur.startsWith(want);
+  if (!browser || !browser.isConnected() || debugPort !== port) {
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, {
+      timeout: 10000,
+    });
+    debugPort = port;
   }
-}
-
-async function getPage(ensureUrl) {
-  await ensureBrowser();
-  if (!page || page.isClosed()) {
-    const ctx = browser.contexts()[0] || (await browser.newContext());
-    const pages = ctx.pages();
-    page = pages.length > 0 ? pages[0] : await ctx.newPage();
+  for (const context of browser.contexts()) {
+    for (const candidate of context.pages()) {
+      try {
+        const found = await candidate.evaluate((marker) => {
+          if (globalThis[marker] !== true) return false;
+          delete globalThis[marker];
+          return true;
+        }, args.marker);
+        if (found) return candidate;
+      } catch (error) {
+        if (!candidate.isClosed() && !String(error).includes('Execution context was destroyed')) {
+          throw error;
+        }
+      }
+    }
   }
-  if (!samePage(page.url(), ensureUrl)) {
-    await page.goto(ensureUrl, { timeout: 20000, waitUntil: 'domcontentloaded' });
-  }
-  return page;
+  throw new Error('La page du dock est introuvable ou a changé pendant la connexion');
 }
 
 const rl = readline.createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(0));
 
 let chain = Promise.resolve();
 
@@ -79,43 +71,20 @@ rl.on('line', (line) => {
 });
 
 function runAction(id, action, args) {
-  const work = handle(id, action, args).then(
+  return handle(id, action, args).then(
     (res) => {
       if (res && res.error) return fail(id, res.error);
       send({ id, ok: true, result: res.result !== undefined ? res.result : res });
     },
     (err) => fail(id, String(err && err.message ? err.message : err)),
   );
-  const guard = new Promise((resolve) => {
-    const t = setTimeout(() => {
-      fail(id, 'action_timeout: ' + action);
-      resolve();
-    }, 25000);
-    work.finally(() => {
-      clearTimeout(t);
-      resolve();
-    });
-  });
-  return Promise.race([work, guard]);
 }
 
 async function handle(id, action, args) {
   switch (action) {
-    case 'launch': {
-      await ensureBrowser();
-      if (!page || page.isClosed()) page = await browser.newPage();
-      return { result: 'launched' };
-    }
-    case 'close': {
-      if (browser) {
-        await browser.close();
-        browser = null;
-        page = null;
-      }
-      return { result: 'closed' };
-    }
     case 'navigate': {
-      const p = await getPage();
+      if (!args.url) return { error: 'url_required' };
+      const p = await getPage(args);
       await p.goto(args.url, {
         timeout: args.timeout || 30000,
         waitUntil: 'domcontentloaded',
@@ -123,7 +92,7 @@ async function handle(id, action, args) {
       return { result: { url: p.url(), title: await p.title() } };
     }
     case 'observe': {
-      const p = await getPage(args.url);
+      const p = await getPage(args);
       const summary = await p.evaluate(() => {
         const cssSel = (el) => {
           const al = el.getAttribute('aria-label');
@@ -168,7 +137,7 @@ async function handle(id, action, args) {
       return { result: summary };
     }
     case 'click': {
-      const p = await getPage(args.url);
+      const p = await getPage(args);
       const target = args.selector || args.text;
       if (!target) return { error: 'selector_or_text_required' };
       const timeout = Number(args.timeout) || 12000;
@@ -216,37 +185,33 @@ async function handle(id, action, args) {
       );
     }
     case 'fill': {
-      const p = await getPage(args.url);
-      await p.locator(args.selector || '#q').fill(args.text);
-      return { result: { filled: args.selector || '#q' } };
+      if (!args.selector || args.text == null) return { error: 'selector_and_text_required' };
+      const p = await getPage(args);
+      await p.locator(args.selector).fill(args.text);
+      return { result: { filled: args.selector } };
     }
     case 'evaluate': {
-      const p = await getPage(args.url);
+      const p = await getPage(args);
       const res = await p.evaluate(args.script);
       return { result: String(res) };
     }
     case 'screenshot': {
-      const p = await getPage(args.url);
+      const p = await getPage(args);
       const buf = await p.screenshot({ fullPage: args.fullPage === 'true' });
       return { result: { base64: buf.toString('base64') } };
     }
     case 'wait_for': {
-      const p = await getPage(args.url);
+      const p = await getPage(args);
       await p.waitForTimeout(Number(args.ms) || 1000);
       return { result: 'ok' };
     }
     case 'url': {
-      const p = await getPage(args.url);
+      const p = await getPage(args);
       return { result: { url: p.url(), title: await p.title() } };
     }
     default:
       return { error: `unknown_action:${action}` };
   }
 }
-
-process.on('SIGTERM', async () => {
-  if (browser) await browser.close();
-  process.exit(0);
-});
 
 send({ status: 'ready', error: loadError });

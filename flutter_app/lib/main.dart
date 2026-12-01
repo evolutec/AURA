@@ -35,6 +35,7 @@ import 'sidebar/model_stats_modal.dart';
 import 'chat/chat_message.dart';
 import 'chat/chat_composer.dart';
 import 'chat/browser_view.dart';
+import 'chat/browser_registry.dart';
 import 'chat/floating_tool_window.dart';
 import 'tools/tool_runner.dart';
 import 'Parametres/Extensions/extension_item.dart';
@@ -295,6 +296,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<ChatMessage> get _messages => _chat.messages;
   List<ToolRun> get _toolDock => _chat.toolDock;
   final Map<String, String> _pinned = {};
+  final Map<String, GlobalKey> _browserKeys = {};
   ToolRun? _floating;
   bool _dockOpen = true;
   double _dockWidth = 340;
@@ -571,7 +573,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-              if (_dockOpen && _toolDock.isNotEmpty) _buildToolDock(),
+              if (_toolDock.isNotEmpty)
+                Offstage(offstage: !_dockOpen, child: _buildToolDock()),
             ],
           ),
           if (_floating != null)
@@ -582,6 +585,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 colors: _palette,
                 onRedock: _redockFloating,
                 onClose: () => setState(() => _floating = null),
+                browserKey: _floating!.kind == 'browser'
+                    ? _browserKey(_floating!.sessionId)
+                    : null,
+                onBrowserUrlChanged: _onBrowserUrlChanged,
               ),
             ),
         ],
@@ -797,10 +804,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         Padding(
                           padding: const EdgeInsets.all(6),
                           child: BrowserView(
-                            key: ValueKey('dock_${r.sessionId}'),
+                            key: _browserKey(r.sessionId),
                             url: r.url,
                             height: 260,
                             sessionId: r.sessionId,
+                            onUrlChanged: (url) =>
+                                _onBrowserUrlChanged(r.sessionId, url),
                           ),
                         )
                       else ...[
@@ -1302,14 +1311,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return null;
   }
 
-  String? _extractUrl(String text) {
-    final re = RegExp(
-      r'(https?://[^\s)\]"' + "'" + r']+|www\.[^\s)\]"' + "'" + r']+)',
-      caseSensitive: false,
-    );
-    final m = re.firstMatch(text);
-    final u = m?.group(0)?.replaceAll(RegExp(r'[.,;]+$'), '');
-    return (u == null || u.isEmpty) ? null : u;
+  GlobalKey _browserKey(String sessionId) =>
+      _browserKeys.putIfAbsent(sessionId, GlobalKey.new);
+
+  void _onBrowserUrlChanged(String sessionId, String url) {
+    if (!mounted || url.isEmpty) return;
+    final floating = _floating;
+    final index = _toolDock.indexWhere((r) => r.sessionId == sessionId);
+    if (floating?.sessionId == sessionId && floating!.url != url) {
+      setState(() => _floating = floating.withUrl(url));
+      _saveChats();
+    } else if (index >= 0 && _toolDock[index].url != url) {
+      setState(() => _toolDock[index] = _toolDock[index].withUrl(url));
+      _saveChats();
+    }
   }
 
   void _previewSandboxCode(ToolRun run) {
@@ -1360,6 +1375,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   String _toolKind(String name) {
+    if (name == 'tool_browser' || name.startsWith('tool_browser_')) {
+      return 'browser';
+    }
     if (name.contains('terminal') ||
         name.contains('shell') ||
         name.contains('bash')) {
@@ -1370,16 +1388,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         name.contains('preview')) {
       return 'sandbox';
     }
-    if (name.contains('browser') && !name.contains('playwright')) {
-      return 'browser';
-    }
     if (name.contains('clipboard')) return 'clipboard';
     if (name.contains('process')) return 'process';
     if (name.contains('fs_list') || name.contains('file')) return 'fs';
     return 'other';
   }
 
-  String _dockContext() {
+  String _dockContext({required bool playwrightEnabled}) {
     final pinned = _pinned.entries
         .where((e) => e.value.isNotEmpty)
         .toList();
@@ -1387,7 +1402,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .where((r) => r.kind == 'terminal' || r.kind == 'sandbox')
         .take(6)
         .toList();
-    if (pinned.isEmpty && recent.isEmpty) return '';
+    final browserSession = _browserSessionId();
+    if (pinned.isEmpty && recent.isEmpty && browserSession == null) return '';
     final b = StringBuffer();
     b.writeln('\nSessions d\'outils DANS LE DOCK (tu peux les voir et les '
         'réutiliser réellement) :');
@@ -1403,12 +1419,80 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     b.writeln('Si une session est épinglée, utilise TOUJOURS son "session" '
         'pour la suite des commandes de ce type.');
-    if ((_pinned['browser'] ?? '').isNotEmpty) {
-      b.writeln('AVANT de répondre à toute action impliquant le navigateur, '
-          'appelle TOUJOURS tool_browser_observe avec session="${_pinned['browser']}" '
-          'pour connaître l\'état actuel de la page.');
+    if (browserSession != null) {
+      b.writeln('Navigateur actif, session="$browserSession". '
+          'Il s\'agit de la page visible dans AURA. '
+          '${playwrightEnabled ? "Pour interagir, utilise tool_browser_playwright avec cette session ; " : ""}'
+          'observe la page avant de choisir un élément et ne navigue pas de '
+          'nouveau sans demande.');
     }
     return b.toString();
+  }
+
+  Future<ToolResult> _executeBrowserCall(
+    String name,
+    Map<String, String> args,
+    String sessionId,
+  ) async {
+    final action = args['action'] ?? '';
+    final opensPage = name == 'tool_browser' ||
+        name == 'tool_browser_navigate' ||
+        (name == 'tool_browser_playwright' && action == 'navigate');
+    final arguments = <String, String>{...args, 'session': sessionId};
+    if (opensPage) {
+      final url = _normUrl(args['url'] ?? '');
+      final uri = Uri.tryParse(url);
+      if (uri == null ||
+          !uri.hasAuthority ||
+          uri.host.isEmpty ||
+          (uri.scheme != 'http' && uri.scheme != 'https')) {
+        return const ToolResult(false, 'URL HTTP ou HTTPS valide requise');
+      }
+      arguments['url'] = url;
+      if (_floating?.kind == 'browser') _redockFloating();
+      if (!_toolDock.any((r) => r.sessionId == sessionId)) {
+        setState(() {
+          _toolDock.add(ToolRun(
+            name: 'tool_browser',
+            input: url,
+            output: '',
+            ok: true,
+            kind: 'browser',
+            sessionId: sessionId,
+            url: 'about:blank',
+          ));
+          _dockOpen = true;
+        });
+        _scrollDockToBottom();
+      } else {
+        setState(() => _dockOpen = true);
+      }
+    } else if (_browserSessionId() == null) {
+      return const ToolResult(false, 'Aucune page ouverte dans le dock');
+    }
+    if (_floating?.sessionId != sessionId &&
+        BrowserRegistry.get(sessionId) == null) {
+      final index = _toolDock.indexWhere((r) => r.sessionId == sessionId);
+      if (index >= 0) {
+        setState(() {
+          _toolDock.add(_toolDock.removeAt(index));
+          _dockOpen = true;
+        });
+        _scrollDockToBottom();
+      }
+    }
+    try {
+      await BrowserRegistry.waitFor(sessionId);
+    } catch (e) {
+      return ToolResult(false, 'Navigateur du dock indisponible: $e');
+    }
+    if (name == 'tool_browser' || name == 'tool_browser_navigate') {
+      return _executeToolCall('tool_browser_playwright', {
+        ...arguments,
+        'action': 'navigate',
+      });
+    }
+    return _executeToolCall(name, arguments);
   }
 
   String _oneLine(String s, int max) {
@@ -1556,7 +1640,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final effPrompt = promptOverride ?? prompt;
       final effHistory = historyOverride ?? history;
       String sys = _activeAgent.systemPrompt;
-      if (_toolsEnabled && depth < 3) {
+      if (_toolsEnabled && depth >= 8) {
+        sys = '$sys\nLa limite d\'actions est atteinte. Ne prétends pas avoir '
+            'terminé les actions non effectuées ; indique ce qui reste à faire.';
+      }
+      if (_toolsEnabled && depth < 8) {
         final all = await ExtensionStore.load();
         final tools = all
             .where((e) => e.kind == ExtensionKind.tool && e.enabled)
@@ -1575,7 +1663,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             skills: skills,
             mcpTools: mcpTools,
           );
-          final dock = _dockContext();
+          final dock = _dockContext(
+            playwrightEnabled: tools.any((t) => t.id == 'tool_browser_playwright'),
+          );
           if (dock.isNotEmpty) sys = '$sys\n$dock';
           final probe = await server.generate(
             effPrompt,
@@ -1585,21 +1675,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             history: effHistory,
           );
           if (!mounted) return;
-          var call = ToolRunner.extractToolCall(probe);
-if (call == null && depth == 0) {
-  final detected = _extractUrl(probe);
-  if (detected != null) {
-    call = (name: 'tool_browser', args: {'url': detected});
-    AppLogger.info('FALLBACK browser url=$detected');
-  }
-}
+          final call = ToolRunner.extractToolCall(probe);
           AppLogger.info(
               'PROBE call=${call?.name ?? '-'} args=${call?.args ?? '-'} text=${probe.replaceAll('\n', ' ').substring(0, probe.length > 160 ? 160 : probe.length)}');
           if (call != null) {
             _showBanner('Outil: ${call.name}...');
             final kind = _toolKind(call.name);
-            final isPublicBrowser =
-                kind == 'browser' && call.name != 'tool_browser_preview';
             final pinnedSession = _pinned[kind];
             final sessionId = kind == 'browser'
                 ? (_browserSessionId() ??
@@ -1610,13 +1691,19 @@ if (call == null && depth == 0) {
               if (kind == 'terminal' || kind == 'sandbox' || kind == 'browser')
                 'session': sessionId,
             };
-            final res = isPublicBrowser
-                ? await _executeToolCall('tool_browser_playwright', {
-                    'action': 'navigate',
-                    'url': _normUrl(call.args['url'] ?? ''),
-                    'session': sessionId,
-                  })
-                : await _executeToolCall(call.name, callArgs);
+            final requestedBrowserSession = call.args['session']?.trim();
+            final ToolResult res;
+            if (kind == 'browser' &&
+                requestedBrowserSession != null &&
+                requestedBrowserSession.isNotEmpty &&
+                requestedBrowserSession != sessionId) {
+              res = const ToolResult(false, 'Session navigateur inconnue');
+            } else if (kind == 'browser' &&
+                call.name != 'tool_browser_preview') {
+              res = await _executeBrowserCall(call.name, callArgs, sessionId);
+            } else {
+              res = await _executeToolCall(call.name, callArgs);
+            }
             if (!mounted) return;
             AppLogger.request(call.name, call.args.toString());
             AppLogger.response(call.name, res.output);
@@ -1624,37 +1711,12 @@ if (call == null && depth == 0) {
                 'TOOL ${call.name} ok=${res.ok} out=${res.output.replaceAll('\n', ' ').substring(0, res.output.length > 200 ? 200 : res.output.length)}');
             final inputSummary = _toolInputSummary(call.name, call.args);
             lastToolOutput = res.output;
-            lastToolKind = isPublicBrowser ? 'other' : kind;
+            lastToolKind = kind;
 
-            if (isPublicBrowser) {
-              runs.add(
-                ToolRun(
-                  name: 'tool_browser_playwright',
-                  input: call.args['url'] ?? '',
-                  output: res.output,
-                  ok: res.ok,
-                  kind: 'other',
-                  sessionId: sessionId,
-                  pinned: false,
-                ),
-              );
-              if (modelIndex < _messages.length) {
-                _messages[modelIndex] = ChatMessage(
-                  isUser: false,
-                  text: _messages[modelIndex].text,
-                  toolRuns: List.of(runs),
-                );
-                setState(() {});
-                _scrollToBottom();
-              }
-            } else if (kind == 'browser') {
-              final url = call.name == 'tool_browser_preview'
-                  ? await ToolRunner.buildPreviewUrl(
-                      call.args['code'] ?? '',
-                      call.args['runtime'] ?? 'react',
-                      title: (call.args['title'] ?? 'Preview').trim(),
-                    )
-                  : _normUrl(call.args['url'] ?? '');
+            if (call.name == 'tool_browser_preview' &&
+                res.ok &&
+                res.previewUrl != null) {
+              final url = res.previewUrl!;
               if (_floating != null && _floating!.kind == 'browser') {
                 _floating = ToolRun(
                   name: call.name,
@@ -1699,7 +1761,8 @@ if (call == null && depth == 0) {
             } else {
               final reusedIndex =
                   _toolDock.indexWhere((d) => d.sessionId == sessionId);
-              final reusable = pinnedSession != null && reusedIndex >= 0;
+              final reusable = kind != 'browser' &&
+                  pinnedSession != null && reusedIndex >= 0;
               if (reusable) {
                 final prev = _toolDock[reusedIndex];
                 _toolDock[reusedIndex] = ToolRun(
@@ -1722,7 +1785,7 @@ if (call == null && depth == 0) {
                     input: inputSummary,
                     output: res.output,
                     ok: res.ok,
-                    kind: kind,
+                    kind: kind == 'browser' ? 'other' : kind,
                     sessionId: sessionId,
                     pinned: pinnedSession != null,
                   ),
@@ -1744,8 +1807,10 @@ if (call == null && depth == 0) {
               {
                 'role': 'user',
                 'content':
-                    'Résultat de ${call.name}:\n${res.output}\n'
-                    'Utilise ce résultat pour répondre à l\'utilisateur.',
+                    'Résultat de ${call.name} (${res.ok ? "succès" : "échec"}):\n'
+                    '${res.output}\n'
+                    'Poursuis les actions nécessaires ou réponds sans inventer '
+                    'de résultat. En cas d\'échec, signale-le.',
               },
             ];
             await streamInto(
