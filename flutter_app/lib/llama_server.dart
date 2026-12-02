@@ -18,6 +18,8 @@ class LlamaServerProcess {
   String? _activeBackend;
   String? _modelPath;
   String? _mmprojPath;
+  String? _hfRepo;
+  bool _reasoningOff = false;
   int _nPast = 0;
   static const int _contextSize = 8192;
   HttpClient? _activeClient;
@@ -31,6 +33,7 @@ class LlamaServerProcess {
     _activeClient?.close(force: true);
     _activeClient = null;
   }
+
   final StringBuffer _stderr = StringBuffer();
   Timer? _idleTimer;
   final int idleMinutes;
@@ -55,6 +58,8 @@ class LlamaServerProcess {
   Future<void> start(String modelPath, {String? mmprojPath, int? port}) async {
     _modelPath = modelPath;
     _mmprojPath = mmprojPath;
+    _hfRepo = null;
+    _reasoningOff = false;
     if (port != null) fixedPort = port;
     if (fixedPort != null && await _healthCheck(fixedPort!)) {
       _port = fixedPort;
@@ -68,12 +73,17 @@ class LlamaServerProcess {
     final baseDir = File(Platform.resolvedExecutable).parent.path;
     final sep = Platform.pathSeparator;
     Object? lastError;
+    final serverName = Platform.isWindows ? 'llama-server.exe' : 'llama-server';
     for (final backend in _backendOrder()) {
-      final exe = '$baseDir${sep}llama$sep$backend${sep}llama-server.exe';
+      final exe = '$baseDir${sep}llama$sep$backend$sep$serverName';
       if (!File(exe).existsSync()) continue;
       try {
-        await _startWith(exe, modelPath, const Duration(seconds: 120),
-            mmprojPath: mmprojPath);
+        await _startWith(
+          exe,
+          modelPath,
+          const Duration(seconds: 120),
+          mmprojPath: mmprojPath,
+        );
         _activeBackend = backend;
         return;
       } catch (e) {
@@ -81,11 +91,15 @@ class LlamaServerProcess {
         await kill();
       }
     }
-    final legacy = '$baseDir${sep}llama-server.exe';
+    final legacy = '$baseDir${sep}$serverName';
     if (File(legacy).existsSync()) {
       try {
-        await _startWith(legacy, modelPath, const Duration(seconds: 120),
-            mmprojPath: mmprojPath);
+        await _startWith(
+          legacy,
+          modelPath,
+          const Duration(seconds: 120),
+          mmprojPath: mmprojPath,
+        );
         _activeBackend = 'legacy';
         return;
       } catch (e) {
@@ -94,6 +108,69 @@ class LlamaServerProcess {
       }
     }
     throw 'Impossible de démarrer llama.cpp: ${lastError ?? "aucun runtime trouvé"}';
+  }
+
+  Future<void> startFromHuggingFace(
+    String repoWithQuant, {
+    int? port,
+    bool reasoningOff = false,
+  }) async {
+    _modelPath = 'hf:$repoWithQuant';
+    _mmprojPath = null;
+    _hfRepo = repoWithQuant;
+    _reasoningOff = reasoningOff;
+    if (port != null) fixedPort = port;
+    if (fixedPort != null && await _healthCheck(fixedPort!)) {
+      _port = fixedPort;
+      _ready = true;
+      _adopted = true;
+      _procExited = false;
+      _touchIdle();
+      return;
+    }
+
+    _adopted = false;
+    final baseDir = File(Platform.resolvedExecutable).parent.path;
+    final sep = Platform.pathSeparator;
+    Object? lastError;
+    final serverName = Platform.isWindows ? 'llama-server.exe' : 'llama-server';
+    for (final backend in _backendOrder()) {
+      final exe = '$baseDir${sep}llama$sep$backend$sep$serverName';
+      if (!File(exe).existsSync()) continue;
+      try {
+        await _startWith(
+          exe,
+          _modelPath!,
+          const Duration(minutes: 15),
+          hfRepo: repoWithQuant,
+          reasoningOff: reasoningOff,
+        );
+        _activeBackend = backend;
+        return;
+      } catch (e) {
+        lastError = e;
+        await kill();
+      }
+    }
+    final legacy = '$baseDir${sep}$serverName';
+    if (File(legacy).existsSync()) {
+      try {
+        await _startWith(
+          legacy,
+          _modelPath!,
+          const Duration(minutes: 15),
+          hfRepo: repoWithQuant,
+          reasoningOff: reasoningOff,
+        );
+        _activeBackend = 'legacy';
+        return;
+      } catch (e) {
+        lastError = e;
+        await kill();
+      }
+    }
+    throw 'Impossible de démarrer le modèle Hugging Face avec llama.cpp: '
+        '${lastError ?? "aucun runtime trouvé"}';
   }
 
   /// Tente d'adopter un serveur déjà running sur [port] (créé lors d'une
@@ -118,6 +195,8 @@ class LlamaServerProcess {
     String modelPath,
     Duration timeout, {
     String? mmprojPath,
+    String? hfRepo,
+    bool reasoningOff = false,
   }) async {
     final exeDir = File(serverExe).parent.path;
     final port = await _resolvePort();
@@ -130,8 +209,7 @@ class LlamaServerProcess {
     _proc = await Process.start(
       serverExe,
       [
-        '-m',
-        modelPath,
+        if (hfRepo == null) ...['-m', modelPath] else ...['-hf', hfRepo],
         if (mmprojPath != null && mmprojPath.isNotEmpty) ...[
           '--mmproj',
           mmprojPath,
@@ -145,6 +223,7 @@ class LlamaServerProcess {
         '-c',
         '8192',
         '--jinja',
+        if (reasoningOff) ...['--reasoning', 'off'],
       ],
       workingDirectory: exeDir,
       mode: ProcessStartMode.normal,
@@ -189,8 +268,10 @@ class LlamaServerProcess {
 
   Future<bool> _isPortFree(int port) async {
     try {
-      final socket =
-          await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+      final socket = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        port,
+      );
       await socket.close();
       return true;
     } catch (_) {
@@ -325,8 +406,7 @@ class LlamaServerProcess {
           elapsedMs: sw.elapsedMilliseconds,
         );
       }
-      final lines =
-          res.transform(utf8.decoder).transform(const LineSplitter());
+      final lines = res.transform(utf8.decoder).transform(const LineSplitter());
       await for (final line in lines) {
         if (!line.startsWith('data:')) continue;
         final data = line.substring(5).trim();
@@ -423,7 +503,7 @@ class LlamaServerProcess {
   /// l'utilisateur lorsque le cache est chaud. `cached` est `false` en cas
   /// d'échec (repli possible sur [generateStream]).
   Future<({String text, int? completionTokens, int elapsedMs, bool cached})>
-      generateStreamCached(
+  generateStreamCached(
     String prompt, {
     int maxTokens = 128,
     bool reasoning = false,
@@ -474,14 +554,16 @@ class LlamaServerProcess {
           .postUrl(Uri.parse('http://127.0.0.1:$_port/completion'))
           .timeout(const Duration(seconds: 10));
       req.headers.contentType = ContentType.json;
-      req.write(jsonEncode(<String, dynamic>{
-        'prompt': requestPrompt,
-        'n_predict': maxTokens,
-        'temperature': 0.7,
-        'cache_prompt': true,
-        'n_past': _nPast,
-        'stream': true,
-      }));
+      req.write(
+        jsonEncode(<String, dynamic>{
+          'prompt': requestPrompt,
+          'n_predict': maxTokens,
+          'temperature': 0.7,
+          'cache_prompt': true,
+          'n_past': _nPast,
+          'stream': true,
+        }),
+      );
       final res = await req.close().timeout(const Duration(minutes: 5));
       if (res.statusCode != 200) {
         final err = await res.transform(utf8.decoder).join();
@@ -492,8 +574,7 @@ class LlamaServerProcess {
           cached: false,
         );
       }
-      final lines =
-          res.transform(utf8.decoder).transform(const LineSplitter());
+      final lines = res.transform(utf8.decoder).transform(const LineSplitter());
       await for (final line in lines) {
         if (!line.startsWith('data:')) continue;
         final data = line.substring(5).trim();
@@ -587,7 +668,15 @@ class LlamaServerProcess {
     if (isRunning) return true;
     if (_modelPath == null) return false;
     try {
-      await start(_modelPath!, mmprojPath: _mmprojPath, port: fixedPort);
+      if (_hfRepo != null) {
+        await startFromHuggingFace(
+          _hfRepo!,
+          port: fixedPort,
+          reasoningOff: _reasoningOff,
+        );
+      } else {
+        await start(_modelPath!, mmprojPath: _mmprojPath, port: fixedPort);
+      }
     } catch (_) {
       return false;
     }
@@ -599,6 +688,7 @@ class LlamaServerProcess {
   bool get isRunning => _ready && (_proc != null || _adopted);
 
   int? get pid => _proc?.pid;
+  int? get port => _port;
 
   String? get activeBackend => _activeBackend;
 }

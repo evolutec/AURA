@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+
 import 'dart:io';
 import 'dart:ui';
 
@@ -9,6 +10,35 @@ import '../Parametres/Parametres/settings_colors.dart';
 
 class _SendIntent extends Intent {
   const _SendIntent();
+}
+
+class _VoiceVisualizer extends StatelessWidget {
+  const _VoiceVisualizer({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 22,
+      height: 20,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: List.generate(7, (i) {
+          final height = 6.0 + (i % 4) * 3.0;
+          return Container(
+            width: 2,
+            height: height,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(1),
+            ),
+          );
+        }),
+      ),
+    );
+  }
 }
 
 /// Zone de saisie des prompts (champ texte + barre d'outils + envoi).
@@ -26,7 +56,11 @@ class ChatComposer extends StatelessWidget {
   final VoidCallback onStop;
   final VoidCallback onAttach;
   final VoidCallback? onVoiceInput;
+  final VoidCallback onToggleVoiceMode;
   final bool voiceListening;
+  final bool voiceModeEnabled;
+  final bool voiceModeLoading;
+  final double voiceModeProgress;
   final List<String> attachments;
   final void Function(int index) onRemoveAttachment;
   final Widget selectorRow;
@@ -46,7 +80,11 @@ class ChatComposer extends StatelessWidget {
     required this.onStop,
     required this.onAttach,
     this.onVoiceInput,
+    required this.onToggleVoiceMode,
     this.voiceListening = false,
+    required this.voiceModeEnabled,
+    this.voiceModeLoading = false,
+    this.voiceModeProgress = 0,
     required this.attachments,
     required this.onRemoveAttachment,
     required this.selectorRow,
@@ -73,71 +111,59 @@ class ChatComposer extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                     Row(
-                       children: [
-                         IconButton(
-                           icon: Icon(Icons.add, color: colors.muted),
-                           tooltip: l.attach,
-                           onPressed: onAttach,
-                         ),
-                         if (onVoiceInput != null)
-                           IconButton(
-                             icon: Icon(
-                               voiceListening ? Icons.mic : Icons.mic_none,
-                               color: voiceListening
-                                   ? colors.accent
-                                   : colors.muted,
-                             ),
-                             tooltip: voiceListening ? 'Arrêter' : 'Saisie vocale',
-                             onPressed: onVoiceInput,
-                           ),
-                         Expanded(
-                           child: Shortcuts(
-                             shortcuts: const {
-                               SingleActivator(LogicalKeyboardKey.enter):
-                                   _SendIntent(),
-                             },
-                             child: Actions(
-                               actions: {
-                                 _SendIntent: CallbackAction<_SendIntent>(
-                                   onInvoke: (_) {
-                                     onSend();
-                                     return null;
-                                   },
-                                 ),
-                               },
-                               child: TextField(
-                                 focusNode: focusNode,
-                                 controller: controller,
-                                 minLines: 1,
-                                 maxLines: 5,
-                                 textInputAction: TextInputAction.send,
-                                 style: TextStyle(
-                                   color: colors.text,
-                                   fontSize: 14,
-                                 ),
-                                 decoration: InputDecoration(
-                                   hintText: l.placeholder,
-                                   hintStyle: TextStyle(
-                                     color: colors.muted,
-                                     fontSize: 14,
-                                   ),
-                                   filled: false,
-                                   border: InputBorder.none,
-                                   enabledBorder: InputBorder.none,
-                                   focusedBorder: InputBorder.none,
-                                   contentPadding:
-                                       const EdgeInsets.symmetric(
-                                     horizontal: 8,
-                                     vertical: 12,
-                                   ),
-                                 ),
-                               ),
-                             ),
-                           ),
-                         ),
-                       ],
-                     ),
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.add, color: colors.muted),
+                          tooltip: l.attach,
+                          onPressed: onAttach,
+                        ),
+                        Expanded(
+                          child: Shortcuts(
+                            shortcuts: const {
+                              SingleActivator(LogicalKeyboardKey.enter):
+                                  _SendIntent(),
+                            },
+                            child: Actions(
+                              actions: {
+                                _SendIntent: CallbackAction<_SendIntent>(
+                                  onInvoke: (_) {
+                                    onSend();
+                                    return null;
+                                  },
+                                ),
+                              },
+                              child: TextField(
+                                focusNode: focusNode,
+                                controller: controller,
+                                minLines: 1,
+                                maxLines: 5,
+                                textInputAction: TextInputAction.send,
+                                style: TextStyle(
+                                  color: colors.text,
+                                  fontSize: 14,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: l.placeholder,
+                                  hintStyle: TextStyle(
+                                    color: colors.muted,
+                                    fontSize: 14,
+                                  ),
+                                  filled: false,
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 12,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 8),
                     if (attachments.isNotEmpty)
                       Container(
@@ -167,8 +193,9 @@ class ChatComposer extends StatelessWidget {
                                     ),
                                     const SizedBox(width: 4),
                                     ConstrainedBox(
-                                      constraints:
-                                          const BoxConstraints(maxWidth: 160),
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 160,
+                                      ),
                                       child: Text(
                                         attachments[i]
                                             .split(Platform.pathSeparator)
@@ -197,6 +224,49 @@ class ChatComposer extends StatelessWidget {
                         ),
                       ),
                     Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (onVoiceInput != null)
+                          IconButton(
+                            icon: Icon(
+                              voiceListening ? Icons.mic : Icons.mic_none,
+                              color: voiceListening
+                                  ? colors.accent
+                                  : colors.muted,
+                            ),
+                            onPressed: onVoiceInput,
+                            tooltip: voiceListening
+                                ? l.stopVoiceInput
+                                : l.voiceInput,
+                          ),
+                        IconButton(
+                          icon: voiceModeLoading
+                              ? SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    value: voiceModeProgress > 0
+                                        ? voiceModeProgress
+                                        : null,
+                                    strokeWidth: 2,
+                                    color: colors.accent,
+                                  ),
+                                )
+                              : _VoiceVisualizer(
+                                  color: voiceModeEnabled
+                                      ? colors.accent
+                                      : colors.muted,
+                                ),
+                          onPressed: onToggleVoiceMode,
+                          tooltip: voiceModeLoading
+                              ? l.cancel
+                              : voiceModeEnabled
+                              ? l.stopVoiceMode
+                              : l.voiceMode,
+                        ),
+                      ],
+                    ),
+                    Row(
                       children: [
                         Expanded(
                           child: SingleChildScrollView(
@@ -208,7 +278,9 @@ class ChatComposer extends StatelessWidget {
                         IconButton(
                           icon: Icon(
                             Icons.psychology,
-                            color: reasoningEnabled ? colors.accent : colors.muted,
+                            color: reasoningEnabled
+                                ? colors.accent
+                                : colors.muted,
                           ),
                           tooltip: l.reasoning,
                           onPressed: onToggleReasoning,
@@ -217,7 +289,9 @@ class ChatComposer extends StatelessWidget {
                           IconButton(
                             icon: Icon(
                               Icons.bolt,
-                              color: toolsEnabled ? colors.accent : colors.muted,
+                              color: toolsEnabled
+                                  ? colors.accent
+                                  : colors.muted,
                             ),
                             tooltip: 'Outils',
                             onPressed: onToggleTools,

@@ -40,6 +40,176 @@ class AppLocalizationsEn extends AppLocalizations {
   String get attach => 'Attach';
 
   @override
+  String get voiceInput => 'Voice input';
+
+  @override
+  String get voiceMode => 'Voice mode';
+
+  @override
+  String get voicePipelineMode => 'Classic pipeline';
+
+  @override
+  String get voiceS2SMode => 'Speech-to-speech (S2S)';
+
+  @override
+  String get voicePipelineDescription =>
+      'Local speech recognition feeds the selected AURA model; system text-to-speech reads its answer.';
+
+  @override
+  String get voiceS2SDescription =>
+      'A single local audio model listens and speaks on desktop. The selected AURA chat model and its tools are not used in this mode.';
+
+  @override
+  String get voiceS2SDesktopOnly =>
+      'Local S2S voice is currently available only on desktop.';
+
+  @override
+  String get voiceRecognitionEngine => 'Recognition engine';
+
+  @override
+  String get fluidSpeechModel => 'Fluid Speech Pro';
+
+  @override
+  String get fluidSpeechDesktopOnly => 'Fluid Speech Pro (desktop only)';
+
+  @override
+  String get fluidSpeechDescription =>
+      '25-language ASR model. First use downloads its 941 MB GGUF and the small native runtime.';
+
+  @override
+  String get asrModelLoaded => 'Recognition model ready';
+
+  @override
+  String get voiceS2SModel => 'Speech-to-speech model';
+
+  @override
+  String get voiceS2SModelDescription =>
+      'Loads a GGUF model with llama.cpp\'s realtime audio endpoint. LFM3-Omni is the verified preset; other repositories are experimental.';
+
+  @override
+  String get huggingFaceRepo => 'Hugging Face repository';
+
+  @override
+  String get voiceS2SRepoHelp =>
+      'Public GGUF repository ID, for example LiquidAI/LFM3-Omni-2B-GGUF.';
+
+  @override
+  String get quantization => 'Quantization';
+
+  @override
+  String get s2sModelLoaded => 'S2S model ready';
+
+  @override
+  String get qwenOmniInputOnly =>
+      'The Qwen2.5-Omni GGUF currently supports audio input but not speech output in this runtime, so it cannot run as S2S.';
+
+  @override
+  String get s2sVoice => 'Generated voice';
+
+  @override
+  String get s2sHeadphonesRecommended =>
+      'Use headphones for the most reliable interruption behavior; desktop echo cancellation depends on the audio driver.';
+
+  @override
+  String get voiceFemale => 'Female';
+
+  @override
+  String get voiceMale => 'Male';
+
+  @override
+  String get voiceMessage => 'Voice message';
+
+  @override
+  String get stopVoiceMode => 'Turn off voice mode';
+
+  @override
+  String get duplexVoiceDescription =>
+      'Keep listening during replies and interrupt by speaking. Availability depends on your platform\'s audio support.';
+
+  @override
+  String get voiceModel => 'Conversation model';
+
+  @override
+  String get voiceModelDescription =>
+      'Voice mode uses this model independently from the model selected for regular chat.';
+
+  @override
+  String get voiceProvider => 'Provider';
+
+  @override
+  String get voiceModelChoice => 'Model';
+
+  @override
+  String get voiceRecognitionLanguage => 'Recognition language';
+
+  @override
+  String get voiceOutputLanguage => 'Speech language';
+
+  @override
+  String get voiceOutputVoice => 'Speech voice';
+
+  @override
+  String get microphoneSensitivity => 'Microphone sensitivity';
+
+  @override
+  String get microphoneSensitivityDescription =>
+      'Increase if quiet speech is missed; decrease in noisy rooms.';
+
+  @override
+  String get systemDefaultVoice => 'System default';
+
+  @override
+  String get voiceSpeed => 'Speech rate';
+
+  @override
+  String get voiceNoLocalModels => 'No local models installed';
+
+  @override
+  String get voiceNoCloudModels => 'No cloud models configured';
+
+  @override
+  String get voiceModelRequired =>
+      'Choose a model in Settings > Voice mode before starting voice mode.';
+
+  @override
+  String get whisperModel => 'Local Whisper model';
+
+  @override
+  String get whisperModelDescription =>
+      'A larger multilingual model usually improves French recognition. The selected model is downloaded once and runs entirely on this device.';
+
+  @override
+  String get whisperDownload => 'Download and load model';
+
+  @override
+  String get whisperLoading => 'Loading local Whisper model';
+
+  @override
+  String get whisperLoaded => 'Model loaded';
+
+  @override
+  String get whisperLocalPrivacy =>
+      'Voice recordings are transcribed locally and are not uploaded. The first download requires an internet connection.';
+
+  @override
+  String get duplexUnavailable =>
+      'Voice mode is unavailable. Check microphone permission and the selected local speech model.';
+
+  @override
+  String get stopVoiceInput => 'Stop voice input';
+
+  @override
+  String get voiceUnavailable =>
+      'Speech recognition unavailable. Check your microphone, its permissions, and the system speech engine.';
+
+  @override
+  String get voiceDraftChanged =>
+      'Dictation interrupted because the draft changed.';
+
+  @override
+  String get resizeDockHeight => 'Resize window height';
+
+  @override
   String get agent => 'Agent';
 
   @override

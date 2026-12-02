@@ -100,7 +100,7 @@ class ExtensionStore {
               'Args: {"url":"https://..."}.',
           kind: ExtensionKind.tool,
           icon: 'public',
-          enabled: true,
+          enabled: false,
           config: {},
         ),
         ExtensionItem(
@@ -118,12 +118,13 @@ class ExtensionStore {
           id: 'tool_browser_playwright',
           name: 'Playwright Browser',
           description:
-              'Pilote la page WebView2 du dock via Playwright (CDP) : '
-              'observe, navigate, click, fill, screenshot, evaluate, wait_for, url. '
-              'Args: {"action":"navigate","url":"https://..."} ou {"action":"click","selector":"..."}.',
+              'Ouvre TOUS les sites dans la page WebView2 du dock via Playwright '
+              '(CDP). Pour ouvrir une page : {"action":"navigate","url":"https://..."}. '
+              'Puis observe, click, fill, screenshot, evaluate, wait_for, url. '
+              'C\'est l\'outil à utiliser pour toute ouverture de site.',
           kind: ExtensionKind.tool,
           icon: 'public',
-          enabled: false,
+          enabled: true,
           config: {},
         ),
         ExtensionItem(
@@ -183,15 +184,19 @@ class ExtensionStore {
         ),
       ];
 
-  static Future<List<ExtensionItem>> load() async {
+static Future<List<ExtensionItem>> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKey);
     if (raw == null || raw.isEmpty) {
       final defaults = defaultTools();
       await save(defaults);
+      // Les dangereux sont déjà désactivés dans les defaults.
+      if (prefs.getBool('security_defaults_applied') != true) {
+        await prefs.setBool('security_defaults_applied', true);
+      }
       return defaults;
     }
-      try {
+    try {
       final list = (jsonDecode(raw) as List)
           .map((e) => ExtensionItem.fromJson(e as Map<String, dynamic>))
           .toList();
@@ -209,20 +214,31 @@ class ExtensionStore {
       var changed = kept.length != list.length;
       list.clear();
       list.addAll(kept);
-      final oldBrowserDescriptions = {
-        'tool_browser': 'Ouvre une URL dans un navigateur Chromium embarqué '
-            '(WebView2) affiché dans la conversation et le dock. '
-            'Args: {"url":"https://..."}.',
-        'tool_browser_playwright': 'Pilote un navigateur Chromium via '
-            'Playwright (CDP) avec actions régies : navigate, click, fill, '
-            'screenshot, evaluate, waitFor. Args: '
-            '{"action":"navigate","url":"https://..."} ou '
-            '{"action":"click","selector":"..."}.',
+      final obsoleteBrowserDescriptions = <String, Set<String>>{
+        'tool_browser': {
+          'Ouvre une URL dans le navigateur système par défaut. '
+              'Args: {"url":"https://..."}.',
+          'DÉPRÉCIÉ : n\'ouvre PAS de site avec cet outil. Pour ouvrir une '
+              'page, utilise tool_browser_playwright (action navigate).',
+          'Ouvre une URL dans un navigateur Chromium embarqué (WebView2) '
+              'affiché dans la conversation et le dock. Args: {"url":"https://..."}.',
+        },
+        'tool_browser_playwright': {
+          'Pilote un navigateur Chromium via Playwright (CDP) avec actions '
+              'régies : navigate, click, fill, screenshot, evaluate, waitFor. '
+              'Args: {"action":"navigate","url":"https://..."} ou '
+              '{"action":"click","selector":"..."}.',
+          'Pilote la page WebView2 du dock via Playwright (CDP) : observe, '
+              'navigate, click, fill, screenshot, evaluate, wait_for, url. '
+              'Args: {"action":"navigate","url":"https://..."} ou '
+              '{"action":"click","selector":"..."}.',
+        },
       };
       final defaults = defaultTools();
       for (var i = 0; i < list.length; i++) {
         final item = list[i];
-        if (oldBrowserDescriptions[item.id] != item.description) continue;
+        final obsolete = obsoleteBrowserDescriptions[item.id];
+        if (obsolete == null || !obsolete.contains(item.description)) continue;
         final updated = defaults.firstWhere((d) => d.id == item.id);
         list[i] = ExtensionItem(
           id: item.id,
@@ -241,8 +257,9 @@ class ExtensionStore {
         list.add(def);
         changed = true;
       }
-      // Phase 0 sécurité : les outils dangereux sont désactivés par défaut,
-      // même pour les installations existantes qui les avaient activés.
+      // Phase 0 sécurité : les outils dangereux sont désactivés UNE SEULE FOIS
+      // (premier chargement après installation), puis le choix de l'utilisateur
+      // est respecté (sinon l'activation n'est jamais persistante).
       const dangerousDefaults = <String>{
         'tool_terminal',
         'tool_sandbox_exec',
@@ -250,19 +267,23 @@ class ExtensionStore {
         'tool_clipboard',
         'tool_process',
         'tool_browser_preview',
-        'tool_browser_playwright',
         'tool_file_read',
         'tool_file_writer',
         'tool_git',
         'tool_docker',
         'tool_sql_query',
       };
-      list.forEach((e) {
-        if (dangerousDefaults.contains(e.id) && e.enabled) {
-          e.enabled = false;
-          changed = true;
-        }
-      });
+      final securityApplied = prefs.getBool('security_defaults_applied') == true;
+      if (!securityApplied) {
+        list.forEach((e) {
+          if (dangerousDefaults.contains(e.id) && e.enabled) {
+            e.enabled = false;
+            changed = true;
+          }
+        });
+        await prefs.setBool('security_defaults_applied', true);
+        changed = true;
+      }
       if (changed) await save(list);
       return list;
     } catch (_) {

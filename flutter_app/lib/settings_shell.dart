@@ -6,10 +6,13 @@ import 'llama_server.dart';
 import 'l10n/app_localizations.dart';
 import 'Parametres/Parametres/settings_colors.dart';
 import 'Parametres/Parametres/appearance.dart';
+import 'services/duplex_voice_service.dart';
 import 'Parametres/Parametres/page_settings.dart';
 import 'Parametres/Parametres/page_privacy.dart';
+import 'Parametres/Parametres/duplex_voice_page.dart';
 import 'Parametres/Parametres/logs_page.dart';
 import 'Parametres/CloudProviders/page_cloud.dart';
+import 'Parametres/CloudProviders/cloud_provider.dart';
 import 'Parametres/LocalModels/page_local_models.dart';
 import 'Parametres/Agents/page_agents.dart';
 import 'Parametres/Agents/agent_profile.dart';
@@ -45,6 +48,16 @@ class SettingsShell extends StatefulWidget {
     required this.downloads,
     required this.agents,
     required this.onAgentsChanged,
+    required this.voiceSettings,
+    required this.localVoiceModels,
+    required this.cloudProviders,
+    required this.desktopAudioRuntimeAvailable,
+    required this.ttsVoices,
+    required this.onVoiceSettingsChanged,
+    required this.loadedAsrModel,
+    required this.loadedS2SModel,
+    required this.onPrepareAsrModel,
+    required this.onPrepareS2SModel,
     this.onExport,
     this.onImport,
     this.onShowToolHistory,
@@ -70,6 +83,26 @@ class SettingsShell extends StatefulWidget {
   final DownloadManager downloads;
   final List<AgentProfile> agents;
   final Future<void> Function(List<AgentProfile>) onAgentsChanged;
+  final DuplexVoiceSettings voiceSettings;
+  final List<String> localVoiceModels;
+  final List<CloudProvider> cloudProviders;
+  final bool desktopAudioRuntimeAvailable;
+  final List<Map<String, String>> ttsVoices;
+  final ValueChanged<DuplexVoiceSettings> onVoiceSettingsChanged;
+  final String? loadedAsrModel;
+  final String? loadedS2SModel;
+  final Future<void> Function(
+    String engine,
+    String modelId,
+    ValueChanged<double> onProgress,
+  )
+  onPrepareAsrModel;
+  final Future<void> Function(
+    String repo,
+    String quantization,
+    ValueChanged<double> onProgress,
+  )
+  onPrepareS2SModel;
   final VoidCallback? onExport;
   final VoidCallback? onImport;
   final VoidCallback? onShowToolHistory;
@@ -87,6 +120,7 @@ class _SettingsShellState extends State<SettingsShell> {
   late String _idleMinutes;
   late AppearanceSettings _appearance;
   late List<AgentProfile> _agents;
+  late DuplexVoiceSettings _voiceSettings;
 
   String _selectedCategory = 'settings';
 
@@ -101,6 +135,7 @@ class _SettingsShellState extends State<SettingsShell> {
     _idleMinutes = widget.idleMinutes;
     _appearance = widget.appearance;
     _agents = List.of(widget.agents);
+    _voiceSettings = widget.voiceSettings;
   }
 
   @override
@@ -117,33 +152,33 @@ class _SettingsShellState extends State<SettingsShell> {
       child: SettingsColorsScope(
         colors: palette,
         child: Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: EdgeInsets.zero,
-        child: SizedBox(
-          width: screenSize.width < 1200 ? screenSize.width * 0.94 : 1200,
-          height: screenSize.height < 900 ? screenSize.height * 0.92 : 900,
-          child: Container(
-            decoration: BoxDecoration(
-              color: palette.panel,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: palette.border),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.max,
-              children: [
-                _buildHeader(palette),
-                Expanded(
-                  child: Row(
-                    children: [
-                      _buildSidebar(palette),
-                      Expanded(child: _buildContent(palette)),
-                    ],
+          backgroundColor: Colors.transparent,
+          insetPadding: EdgeInsets.zero,
+          child: SizedBox(
+            width: screenSize.width < 1200 ? screenSize.width * 0.94 : 1200,
+            height: screenSize.height < 900 ? screenSize.height * 0.92 : 900,
+            child: Container(
+              decoration: BoxDecoration(
+                color: palette.panel,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: palette.border),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.max,
+                children: [
+                  _buildHeader(palette),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        _buildSidebar(palette),
+                        Expanded(child: _buildContent(palette)),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
         ),
       ),
     );
@@ -213,25 +248,18 @@ class _SettingsShellState extends State<SettingsShell> {
         'label': AppLocalizations.of(context)!.agents,
         'id': 'agents',
       },
-      {
-        'icon': Icons.auto_awesome,
-        'label': 'Skills',
-        'id': 'skills',
-      },
-      {
-        'icon': Icons.build,
-        'label': 'Outils',
-        'id': 'tools',
-      },
-      {
-        'icon': Icons.hub,
-        'label': 'MCP',
-        'id': 'mcp',
-      },
+      {'icon': Icons.auto_awesome, 'label': 'Skills', 'id': 'skills'},
+      {'icon': Icons.build, 'label': 'Outils', 'id': 'tools'},
+      {'icon': Icons.hub, 'label': 'MCP', 'id': 'mcp'},
       {
         'icon': Icons.devices,
         'label': AppLocalizations.of(context)!.device,
         'id': 'device',
+      },
+      {
+        'icon': Icons.graphic_eq,
+        'label': AppLocalizations.of(context)!.voiceMode,
+        'id': 'voice',
       },
       {
         'icon': Icons.dns,
@@ -243,28 +271,16 @@ class _SettingsShellState extends State<SettingsShell> {
         'label': AppLocalizations.of(context)!.stats,
         'id': 'stats',
       },
-        {
-          'icon': Icons.lock_outline,
-          'label': 'Confidentialité',
-          'id': 'privacy',
-        },
-        {
-          'icon': Icons.tune,
-          'label': AppLocalizations.of(context)!.settings,
-          'id': 'settings',
-        },
-{
-          'icon': Icons.article,
-          'label': 'Logs',
-          'id': 'logs',
-        },
-        {
-          'icon': Icons.backup,
-          'label': 'Données',
-          'id': 'data',
-        },
-       {
-         'icon': Icons.info_outline,
+      {'icon': Icons.lock_outline, 'label': 'Confidentialité', 'id': 'privacy'},
+      {
+        'icon': Icons.tune,
+        'label': AppLocalizations.of(context)!.settings,
+        'id': 'settings',
+      },
+      {'icon': Icons.article, 'label': 'Logs', 'id': 'logs'},
+      {'icon': Icons.backup, 'label': 'Données', 'id': 'data'},
+      {
+        'icon': Icons.info_outline,
         'label': AppLocalizations.of(context)!.about,
         'id': 'about',
       },
@@ -308,9 +324,25 @@ class _SettingsShellState extends State<SettingsShell> {
 
   Widget _buildContent(SettingsColors colors) {
     switch (_selectedCategory) {
-       case 'privacy':
-         return const PrivacyPage();
-       case 'settings':
+      case 'privacy':
+        return const PrivacyPage();
+      case 'voice':
+        return DuplexVoicePage(
+          settings: _voiceSettings,
+          localModels: widget.localVoiceModels,
+          cloudProviders: widget.cloudProviders,
+          desktopAudioRuntimeAvailable: widget.desktopAudioRuntimeAvailable,
+          voices: widget.ttsVoices,
+          loadedAsrModel: widget.loadedAsrModel,
+          loadedS2SModel: widget.loadedS2SModel,
+          onPrepareAsrModel: widget.onPrepareAsrModel,
+          onPrepareS2SModel: widget.onPrepareS2SModel,
+          onChanged: (settings) {
+            setState(() => _voiceSettings = settings);
+            widget.onVoiceSettingsChanged(settings);
+          },
+        );
+      case 'settings':
         return SettingsPage(
           themeProfile: _themeProfile,
           lang: _lang,
@@ -380,13 +412,13 @@ class _SettingsShellState extends State<SettingsShell> {
           models: widget.models,
           hardware: widget.hardware,
         );
-       case 'about':
-         return const AboutPage();
-        case 'logs':
-          return const LogsPage();
-       case 'data':
-         return _buildDataPage(colors);
-       default:
+      case 'about':
+        return const AboutPage();
+      case 'logs':
+        return const LogsPage();
+      case 'data':
+        return _buildDataPage(colors);
+      default:
         return _buildPlaceholder(_selectedCategory);
     }
   }
@@ -420,27 +452,39 @@ class _SettingsShellState extends State<SettingsShell> {
         const SizedBox(height: 16),
         ListTile(
           leading: Icon(Icons.download, color: colors.accent),
-          title: Text('Exporter les conversations',
-              style: TextStyle(color: colors.text)),
-          subtitle: Text('Sauvegarder toutes les conversations et pièces jointes',
-              style: TextStyle(color: colors.muted)),
+          title: Text(
+            'Exporter les conversations',
+            style: TextStyle(color: colors.text),
+          ),
+          subtitle: Text(
+            'Sauvegarder toutes les conversations et pièces jointes',
+            style: TextStyle(color: colors.muted),
+          ),
           onTap: widget.onExport,
         ),
         ListTile(
           leading: Icon(Icons.upload, color: colors.accent),
-          title: Text('Importer les conversations',
-              style: TextStyle(color: colors.text)),
-          subtitle: Text('Restaurer les conversations depuis un fichier',
-              style: TextStyle(color: colors.muted)),
+          title: Text(
+            'Importer les conversations',
+            style: TextStyle(color: colors.text),
+          ),
+          subtitle: Text(
+            'Restaurer les conversations depuis un fichier',
+            style: TextStyle(color: colors.muted),
+          ),
           onTap: widget.onImport,
         ),
         if (widget.onShowToolHistory != null)
           ListTile(
             leading: Icon(Icons.history, color: colors.accent),
-            title: Text('Historique des outils',
-                style: TextStyle(color: colors.text)),
-            subtitle: Text('Liste chronologique des appels d\'outils',
-                style: TextStyle(color: colors.muted)),
+            title: Text(
+              'Historique des outils',
+              style: TextStyle(color: colors.text),
+            ),
+            subtitle: Text(
+              'Liste chronologique des appels d\'outils',
+              style: TextStyle(color: colors.muted),
+            ),
             onTap: widget.onShowToolHistory,
           ),
       ],

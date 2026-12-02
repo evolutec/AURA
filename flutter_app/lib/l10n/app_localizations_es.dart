@@ -40,6 +40,176 @@ class AppLocalizationsEs extends AppLocalizations {
   String get attach => 'Adjuntar';
 
   @override
+  String get voiceInput => 'Entrada de voz';
+
+  @override
+  String get voiceMode => 'Modo de voz';
+
+  @override
+  String get voicePipelineMode => 'Cadena clásica';
+
+  @override
+  String get voiceS2SMode => 'Voz a voz (S2S)';
+
+  @override
+  String get voicePipelineDescription =>
+      'El reconocimiento local alimenta el modelo de AURA seleccionado; la voz del sistema lee su respuesta.';
+
+  @override
+  String get voiceS2SDescription =>
+      'Un único modelo de audio local escucha y habla en escritorio. Este modo no usa el modelo de chat ni las herramientas de AURA.';
+
+  @override
+  String get voiceS2SDesktopOnly =>
+      'La voz S2S local solo está disponible actualmente en escritorio.';
+
+  @override
+  String get voiceRecognitionEngine => 'Motor de reconocimiento';
+
+  @override
+  String get fluidSpeechModel => 'Fluid Speech Pro';
+
+  @override
+  String get fluidSpeechDesktopOnly => 'Fluid Speech Pro (solo escritorio)';
+
+  @override
+  String get fluidSpeechDescription =>
+      'ASR en 25 idiomas. La primera descarga incluye el modelo GGUF de 941 MB y un pequeño runtime nativo.';
+
+  @override
+  String get asrModelLoaded => 'Modelo de reconocimiento listo';
+
+  @override
+  String get voiceS2SModel => 'Modelo de voz a voz';
+
+  @override
+  String get voiceS2SModelDescription =>
+      'Carga un modelo GGUF con el endpoint de audio en tiempo real de llama.cpp. LFM3-Omni es el preset verificado; otros repositorios son experimentales.';
+
+  @override
+  String get huggingFaceRepo => 'Repositorio de Hugging Face';
+
+  @override
+  String get voiceS2SRepoHelp =>
+      'ID de un repositorio GGUF público, por ejemplo LiquidAI/LFM3-Omni-2B-GGUF.';
+
+  @override
+  String get quantization => 'Cuantización';
+
+  @override
+  String get s2sModelLoaded => 'Modelo S2S listo';
+
+  @override
+  String get qwenOmniInputOnly =>
+      'El GGUF de Qwen2.5-Omni admite entrada de audio, pero no salida de voz en este runtime; no puede usarse como S2S.';
+
+  @override
+  String get s2sVoice => 'Voz generada';
+
+  @override
+  String get s2sHeadphonesRecommended =>
+      'Usa auriculares para interrumpir con mayor fiabilidad; la cancelación de eco en escritorio depende del controlador de audio.';
+
+  @override
+  String get voiceFemale => 'Femenina';
+
+  @override
+  String get voiceMale => 'Masculina';
+
+  @override
+  String get voiceMessage => 'Mensaje de voz';
+
+  @override
+  String get stopVoiceMode => 'Desactivar el modo de voz';
+
+  @override
+  String get duplexVoiceDescription =>
+      'Mantiene la escucha durante las respuestas y permite interrumpir hablando. Depende del soporte de audio de la plataforma.';
+
+  @override
+  String get voiceModel => 'Modelo de conversación';
+
+  @override
+  String get voiceModelDescription =>
+      'El modo de voz usa este modelo independientemente del modelo del chat normal.';
+
+  @override
+  String get voiceProvider => 'Proveedor';
+
+  @override
+  String get voiceModelChoice => 'Modelo';
+
+  @override
+  String get voiceRecognitionLanguage => 'Idioma de reconocimiento';
+
+  @override
+  String get voiceOutputLanguage => 'Idioma de voz';
+
+  @override
+  String get voiceOutputVoice => 'Voz sintetizada';
+
+  @override
+  String get microphoneSensitivity => 'Sensibilidad del micrófono';
+
+  @override
+  String get microphoneSensitivityDescription =>
+      'Auméntala si no detecta voces bajas; redúcela si hay mucho ruido.';
+
+  @override
+  String get systemDefaultVoice => 'Predeterminada del sistema';
+
+  @override
+  String get voiceSpeed => 'Velocidad de voz';
+
+  @override
+  String get voiceNoLocalModels => 'No hay modelos locales instalados';
+
+  @override
+  String get voiceNoCloudModels => 'No hay modelos en la nube configurados';
+
+  @override
+  String get voiceModelRequired =>
+      'Elige un modelo en Ajustes > Modo de voz antes de iniciar el modo de voz.';
+
+  @override
+  String get whisperModel => 'Modelo Whisper local';
+
+  @override
+  String get whisperModelDescription =>
+      'Un modelo multilingüe más grande suele mejorar el reconocimiento del francés. Se descarga una vez y funciona completamente en este dispositivo.';
+
+  @override
+  String get whisperDownload => 'Descargar y cargar modelo';
+
+  @override
+  String get whisperLoading => 'Cargando el modelo Whisper local';
+
+  @override
+  String get whisperLoaded => 'Modelo cargado';
+
+  @override
+  String get whisperLocalPrivacy =>
+      'El audio se transcribe localmente y no se envía. La primera descarga requiere conexión a Internet.';
+
+  @override
+  String get duplexUnavailable =>
+      'El modo de voz no está disponible. Comprueba el permiso del micrófono y el modelo de voz local seleccionado.';
+
+  @override
+  String get stopVoiceInput => 'Detener entrada de voz';
+
+  @override
+  String get voiceUnavailable =>
+      'Reconocimiento de voz no disponible. Comprueba el micrófono, sus permisos y el motor de voz del sistema.';
+
+  @override
+  String get voiceDraftChanged =>
+      'Dictado interrumpido porque se modificó el borrador.';
+
+  @override
+  String get resizeDockHeight => 'Cambiar la altura de la ventana';
+
+  @override
   String get agent => 'Agente';
 
   @override

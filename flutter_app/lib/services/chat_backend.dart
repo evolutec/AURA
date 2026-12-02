@@ -219,7 +219,7 @@ class CloudBackend implements ChatBackend {
         'temperature': 0.7,
         'stream': false,
       };
-      req.write(jsonEncode(body));
+      req.add(utf8.encode(jsonEncode(body)));
       final res = await req.close().timeout(const Duration(minutes: 5));
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode != 200) {
@@ -291,7 +291,7 @@ class CloudBackend implements ChatBackend {
         body['tools'] = tools;
         body['tool_choice'] = 'auto';
       }
-      req.write(jsonEncode(body));
+      req.add(utf8.encode(jsonEncode(body)));
       final res = await req.close().timeout(const Duration(minutes: 5));
       if (res.statusCode != 200) {
         final err = await res.transform(utf8.decoder).join();

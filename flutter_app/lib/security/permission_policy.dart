@@ -137,6 +137,7 @@ class PermissionPolicy {
     _set(ToolPolicy(
       id: 'tool_browser',
       level: PermissionLevel.confirm,
+      networkAllowed: true,
       confirmationRequired: true,
       maxDurationSeconds: 60,
       description: 'Ouvre une URL dans le navigateur embarqué.',
@@ -151,6 +152,7 @@ class PermissionPolicy {
     _set(ToolPolicy(
       id: 'tool_browser_navigate',
       level: PermissionLevel.confirm,
+      networkAllowed: true,
       confirmationRequired: true,
       maxDurationSeconds: 60,
       description: 'Navigue vers une URL.',
@@ -172,6 +174,7 @@ class PermissionPolicy {
     _set(ToolPolicy(
       id: 'tool_browser_playwright',
       level: PermissionLevel.confirm,
+      networkAllowed: true,
       confirmationRequired: true,
       maxDurationSeconds: 60,
       description: 'Pilote le navigateur via Playwright (action sensible).',

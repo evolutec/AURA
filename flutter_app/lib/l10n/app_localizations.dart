@@ -160,6 +160,312 @@ abstract class AppLocalizations {
   /// **'Attach'**
   String get attach;
 
+  /// No description provided for @voiceInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input'**
+  String get voiceInput;
+
+  /// No description provided for @voiceMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice mode'**
+  String get voiceMode;
+
+  /// No description provided for @voicePipelineMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Classic pipeline'**
+  String get voicePipelineMode;
+
+  /// No description provided for @voiceS2SMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech-to-speech (S2S)'**
+  String get voiceS2SMode;
+
+  /// No description provided for @voicePipelineDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Local speech recognition feeds the selected AURA model; system text-to-speech reads its answer.'**
+  String get voicePipelineDescription;
+
+  /// No description provided for @voiceS2SDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'A single local audio model listens and speaks on desktop. The selected AURA chat model and its tools are not used in this mode.'**
+  String get voiceS2SDescription;
+
+  /// No description provided for @voiceS2SDesktopOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Local S2S voice is currently available only on desktop.'**
+  String get voiceS2SDesktopOnly;
+
+  /// No description provided for @voiceRecognitionEngine.
+  ///
+  /// In en, this message translates to:
+  /// **'Recognition engine'**
+  String get voiceRecognitionEngine;
+
+  /// No description provided for @fluidSpeechModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Fluid Speech Pro'**
+  String get fluidSpeechModel;
+
+  /// No description provided for @fluidSpeechDesktopOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Fluid Speech Pro (desktop only)'**
+  String get fluidSpeechDesktopOnly;
+
+  /// No description provided for @fluidSpeechDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'25-language ASR model. First use downloads its 941 MB GGUF and the small native runtime.'**
+  String get fluidSpeechDescription;
+
+  /// No description provided for @asrModelLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Recognition model ready'**
+  String get asrModelLoaded;
+
+  /// No description provided for @voiceS2SModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech-to-speech model'**
+  String get voiceS2SModel;
+
+  /// No description provided for @voiceS2SModelDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Loads a GGUF model with llama.cpp\'s realtime audio endpoint. LFM3-Omni is the verified preset; other repositories are experimental.'**
+  String get voiceS2SModelDescription;
+
+  /// No description provided for @huggingFaceRepo.
+  ///
+  /// In en, this message translates to:
+  /// **'Hugging Face repository'**
+  String get huggingFaceRepo;
+
+  /// No description provided for @voiceS2SRepoHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Public GGUF repository ID, for example LiquidAI/LFM3-Omni-2B-GGUF.'**
+  String get voiceS2SRepoHelp;
+
+  /// No description provided for @quantization.
+  ///
+  /// In en, this message translates to:
+  /// **'Quantization'**
+  String get quantization;
+
+  /// No description provided for @s2sModelLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'S2S model ready'**
+  String get s2sModelLoaded;
+
+  /// No description provided for @qwenOmniInputOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'The Qwen2.5-Omni GGUF currently supports audio input but not speech output in this runtime, so it cannot run as S2S.'**
+  String get qwenOmniInputOnly;
+
+  /// No description provided for @s2sVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Generated voice'**
+  String get s2sVoice;
+
+  /// No description provided for @s2sHeadphonesRecommended.
+  ///
+  /// In en, this message translates to:
+  /// **'Use headphones for the most reliable interruption behavior; desktop echo cancellation depends on the audio driver.'**
+  String get s2sHeadphonesRecommended;
+
+  /// No description provided for @voiceFemale.
+  ///
+  /// In en, this message translates to:
+  /// **'Female'**
+  String get voiceFemale;
+
+  /// No description provided for @voiceMale.
+  ///
+  /// In en, this message translates to:
+  /// **'Male'**
+  String get voiceMale;
+
+  /// No description provided for @voiceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice message'**
+  String get voiceMessage;
+
+  /// No description provided for @stopVoiceMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off voice mode'**
+  String get stopVoiceMode;
+
+  /// No description provided for @duplexVoiceDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep listening during replies and interrupt by speaking. Availability depends on your platform\'s audio support.'**
+  String get duplexVoiceDescription;
+
+  /// No description provided for @voiceModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Conversation model'**
+  String get voiceModel;
+
+  /// No description provided for @voiceModelDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice mode uses this model independently from the model selected for regular chat.'**
+  String get voiceModelDescription;
+
+  /// No description provided for @voiceProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider'**
+  String get voiceProvider;
+
+  /// No description provided for @voiceModelChoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get voiceModelChoice;
+
+  /// No description provided for @voiceRecognitionLanguage.
+  ///
+  /// In en, this message translates to:
+  /// **'Recognition language'**
+  String get voiceRecognitionLanguage;
+
+  /// No description provided for @voiceOutputLanguage.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech language'**
+  String get voiceOutputLanguage;
+
+  /// No description provided for @voiceOutputVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech voice'**
+  String get voiceOutputVoice;
+
+  /// No description provided for @microphoneSensitivity.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone sensitivity'**
+  String get microphoneSensitivity;
+
+  /// No description provided for @microphoneSensitivityDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Increase if quiet speech is missed; decrease in noisy rooms.'**
+  String get microphoneSensitivityDescription;
+
+  /// No description provided for @systemDefaultVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'System default'**
+  String get systemDefaultVoice;
+
+  /// No description provided for @voiceSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech rate'**
+  String get voiceSpeed;
+
+  /// No description provided for @voiceNoLocalModels.
+  ///
+  /// In en, this message translates to:
+  /// **'No local models installed'**
+  String get voiceNoLocalModels;
+
+  /// No description provided for @voiceNoCloudModels.
+  ///
+  /// In en, this message translates to:
+  /// **'No cloud models configured'**
+  String get voiceNoCloudModels;
+
+  /// No description provided for @voiceModelRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a model in Settings > Voice mode before starting voice mode.'**
+  String get voiceModelRequired;
+
+  /// No description provided for @whisperModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Whisper model'**
+  String get whisperModel;
+
+  /// No description provided for @whisperModelDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'A larger multilingual model usually improves French recognition. The selected model is downloaded once and runs entirely on this device.'**
+  String get whisperModelDescription;
+
+  /// No description provided for @whisperDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download and load model'**
+  String get whisperDownload;
+
+  /// No description provided for @whisperLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading local Whisper model'**
+  String get whisperLoading;
+
+  /// No description provided for @whisperLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Model loaded'**
+  String get whisperLoaded;
+
+  /// No description provided for @whisperLocalPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice recordings are transcribed locally and are not uploaded. The first download requires an internet connection.'**
+  String get whisperLocalPrivacy;
+
+  /// No description provided for @duplexUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice mode is unavailable. Check microphone permission and the selected local speech model.'**
+  String get duplexUnavailable;
+
+  /// No description provided for @stopVoiceInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop voice input'**
+  String get stopVoiceInput;
+
+  /// No description provided for @voiceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech recognition unavailable. Check your microphone, its permissions, and the system speech engine.'**
+  String get voiceUnavailable;
+
+  /// No description provided for @voiceDraftChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Dictation interrupted because the draft changed.'**
+  String get voiceDraftChanged;
+
+  /// No description provided for @resizeDockHeight.
+  ///
+  /// In en, this message translates to:
+  /// **'Resize window height'**
+  String get resizeDockHeight;
+
   /// No description provided for @agent.
   ///
   /// In en, this message translates to:

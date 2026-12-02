@@ -5,11 +5,14 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   flutter_secure_storage_windows
   flutter_tts
+  flutter_whisper_ggml
+  record_windows
   speech_to_text_windows
   webview_flutter_windows
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST
+  flutter_soloud
   jni
 )
 
