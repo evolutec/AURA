@@ -37,7 +37,15 @@ class FluidSpeechService {
   bool _serverExited = false;
   Future<void>? _preparing;
 
+  /// Chemin personnalisé pour le modèle (défini via DownloadManager)
+  String? _customModelPath;
+
   bool get isReady => _server != null && _port != null;
+
+  /// Définit le chemin personnalisé pour le modèle Fluid Speech Pro
+  void setCustomModelPath(String? path) {
+    _customModelPath = path;
+  }
 
   Future<void> prepare({required ValueChanged<double> onProgress}) async {
     final active = _preparing;
@@ -58,26 +66,38 @@ class FluidSpeechService {
 
   Future<void> _prepare(ValueChanged<double> onProgress) async {
     final directory = await _supportDirectory();
-    final modelFile = File(
-      '${directory.path}${Platform.pathSeparator}$_modelName',
-    );
     final runtime = _runtimeInfo();
     final runtimeFile = File(
       '${directory.path}${Platform.pathSeparator}${runtime.archiveName}',
     );
-    onProgress(0);
-    await _downloadVerified(
-      _modelUrl,
-      modelFile,
-      _modelSize,
-      _modelSha,
-      (progress) => onProgress(progress * 0.65),
-    );
+
+    // Utiliser le modèle personnalisé s'il est fourni, sinon le télécharger
+    File modelFile;
+    if (_customModelPath != null) {
+      modelFile = File(_customModelPath!);
+      if (!modelFile.existsSync()) {
+        throw StateError('Custom Fluid Speech Pro model not found: $_customModelPath');
+      }
+      onProgress(0.4);
+    } else {
+      modelFile = File(
+        '${directory.path}${Platform.pathSeparator}$_modelName',
+      );
+      onProgress(0);
+      await _downloadVerified(
+        _modelUrl,
+        modelFile,
+        _modelSize,
+        _modelSha,
+        (progress) => onProgress(progress * 0.6),
+      );
+    }
+    // Le runtime (parakeet-server) est toujours requis, quel que soit le modèle
     await _ensureRuntime(
       runtimeFile,
       directory,
       runtime,
-      (progress) => onProgress(0.65 + progress * 0.2),
+      (progress) => onProgress(0.6 + progress * 0.25),
     );
     _modelPath = modelFile.path;
     await _startServer();

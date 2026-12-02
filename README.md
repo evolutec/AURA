@@ -195,6 +195,57 @@ Objectifs piliers :
 
 ---
 
+### 4.18 Système vocal complet (full voice)
+
+AURA propose **deux modes** de conversation vocale, sélectionnables dans `Paramètres > Voix` et pilotés depuis le bouton **mode vocal** du composeur. Le modèle de **raisonnement** (local ou cloud) reste choisi indépendamment dans la barre de sélection du chat (`chat_composer`) ; il n'est pas lié au moteur vocal.
+
+#### A. Mode « Pipeline » (recommandé, portable)
+
+Enchaînement classique **ASR → LLM → TTS**, robuste et multilingue (français excellent) :
+
+```
+Micro ──► ASR (Whisper.cpp / Fluid Speech Pro) ──► LLM (local ou cloud)
+                                                          │
+                                          texte de réponse
+                                                          ▼
+                        Haut-parleur ◄── TTS (natif Windows / FlutterTTS)
+```
+
+- **ASR** : `whisper` (Whisper.cpp via `flutter_whisper_ggml`, modèles `small-q5_1`, `medium-q5_0`, `large-v3-turbo-q5_0`) ou `fluidSpeech` (Fluid Speech Pro Q8_0, desktop uniquement).
+- **LLM** : n'importe quel modèle local (GGUF via llama-server) ou cloud (provider distant) — choisi dans le composeur.
+- **TTS** : voix native de la plateforme (Windows SAPI, etc.) via `flutter_tts`.
+- **Tour de parole** : détection d'activité vocale (VAD) côté client, interruption (barge-in), réduction de bruit/écho (`record` avec `echoCancel`, `noiseSuppress`, `autoGain`).
+
+#### B. Mode « S2S » (Speech-to-Speech, expérimental)
+
+Conversation **voix-à-voix** de bout en bout via l'API temps réel WebSocket de `llama-server` (`/v1/realtime`) :
+
+```
+Micro ──► WebSocket (pcm16, 16 kHz) ──► llama-server (modèle S2S)
+                                              │  audio (pcm16, 24 kHz)
+                                              ▼
+                                          Haut-parleur (SoLoud)
+```
+
+- **Modèle** : GGUF compatible S2S (ex. `LiquidAI/LFM3-Omni-2B-GGUF`, quant `Q4_K_M`/`Q8_0`). Le repo et la quantification sont saisis librement dans les paramètres.
+- **Protocole** : événements `session.update` → `input_audio_buffer.append` → `input_audio_buffer.commit` → `response.create` ; réception de `response.audio.delta` (audio) et `response.audio_transcript.delta` (texte).
+- **Barge-in** : `response.cancel` + `input_audio_buffer.clear` quand l'utilisateur reprend la parole.
+
+> ⚠️ **Limitation S2S** : l'API temps réel de llama.cpp ne supporte la **génération audio** que pour un nombre restreint de modèles. Beaucoup de modèles « omni » GGUF (ex. `Qwen2.5-Omni-3B-GGUF`) ne font que **comprendre** l'audio (entrée) et **répondent en texte** — ils ne produisent pas de voix. Si le modèle ne renvoie pas d'audio, AURA affiche un message d'erreur explicite. Pour un vrai S2S fiable, privilégier le **mode Pipeline**.
+
+#### C. Téléchargement & gestion des modèles vocaux
+
+- Tous les modèles vocaux (Whisper, Fluid Speech Pro, S2S) sont téléchargés via le **DownloadManager** partagé (badge/pastille persistant), dans le sous-dossier `modelsDir/voice/`.
+- **Pas de re-téléchargement** : si le fichier est déjà présent (bon nom, bonne taille), il est réutilisé au redémarrage.
+- Les modèles **S2S téléchargés** apparaissent dans une **table** (`Paramètres > Voix`) avec taille et bouton **supprimer**.
+- Un repo S2S **hors catalogue** est téléchargé directement par llama-server (fallback HuggingFace).
+
+#### D. Concurrence S2S + modèle local
+
+Le S2S et les modèles de chat locaux sont des **processus `llama-server` séparés** (ports distincts, instances indépendantes) : ils **peuvent** coexister. La seule limite est la **VRAM** (les deux font `-ngl 999`). Si la mémoire GPU est insuffisante, le second serveur échoue (OOM CUDA).
+
+---
+
 ## 5. Moteurs d'inférence & auto-sélection
 
 ### 5.1 Moteurs embarqués (via FFI)

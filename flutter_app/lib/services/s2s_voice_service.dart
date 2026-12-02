@@ -18,7 +18,7 @@ class S2SVoiceService {
   static const int _silenceSamplesToCommit = _sampleRate * 7 ~/ 10;
 
   S2SVoiceService({required String? gpuVendor})
-    : _server = LlamaServerProcess(idleMinutes: 0, gpuVendor: gpuVendor);
+      : _server = LlamaServerProcess(idleMinutes: 0, gpuVendor: gpuVendor);
 
   final LlamaServerProcess _server;
   final AudioRecorder _recorder = AudioRecorder();
@@ -45,6 +45,7 @@ class S2SVoiceService {
   bool _userSpeaking = false;
   bool _assistantSpeaking = false;
   bool _responsePending = false;
+  Timer? _responseWatchdog;
   bool _receivedAudio = false;
   bool _receivedText = false;
   VoidCallback? _onStateChanged;
@@ -54,15 +55,25 @@ class S2SVoiceService {
   ValueChanged<String>? _onAssistantTextDelta;
   VoidCallback? _onAssistantTurnEnded;
 
+  /// Chemin local du modèle S2S (défini via DownloadManager)
+  String? _customModelPath;
+
   bool get isEnabled => _enabled || _starting;
   bool get isListening => _enabled;
   bool get isSpeaking => _assistantSpeaking;
   String? get loadedModel => _loadedModel;
 
+  /// Définit le chemin local du modèle S2S
+  void setCustomModelPath(String? path) {
+    _customModelPath = path;
+  }
+
   Future<void> prepareModel({
     required String repo,
     required String quantization,
     required ValueChanged<double> onProgress,
+    String? localModelPath,
+    String? mmprojPath,
   }) async {
     final validatedRepo = _validateRepo(repo);
     final validatedQuant = _validateQuantization(quantization);
@@ -75,7 +86,22 @@ class S2SVoiceService {
     _loadedModel = null;
     _repoQuant = key;
     onProgress(0.05);
-    await _server.startFromHuggingFace(key, reasoningOff: true);
+
+    final modelPath = localModelPath ?? _customModelPath;
+    if (modelPath != null) {
+      AppLogger.info(
+        '[S2S] Loading local model: $modelPath (mmproj: ${mmprojPath ?? 'none'})',
+      );
+      await _server.start(modelPath, mmprojPath: mmprojPath, reasoningOff: true);
+    } else {
+      AppLogger.info(
+        '[S2S] Downloading/loading from HuggingFace: $key (première fois: ~1.4 Go, patientez)',
+      );
+      onProgress(0.1);
+      await _server.startFromHuggingFace(key, reasoningOff: true);
+    }
+    AppLogger.info('[S2S] llama-server ready on port ${_server.port}');
+
     if (!_server.isRunning || _server.port == null) {
       throw StateError('The local speech model server did not become ready.');
     }
@@ -123,8 +149,15 @@ class S2SVoiceService {
     required VoidCallback onAssistantTurnEnded,
     required ValueChanged<double> onModelProgress,
   }) async {
-    if (_enabled) return true;
-    if (_starting) return false;
+    AppLogger.info('[S2S] Starting S2S session: repo=$repo, quantization=$quantization, language=$language, voice=$voice');
+    if (_enabled) {
+      AppLogger.info('[S2S] Already enabled, returning true');
+      return true;
+    }
+    if (_starting) {
+      AppLogger.info('[S2S] Already starting, returning false');
+      return false;
+    }
     _starting = true;
     final request = ++_startRequest;
     _onStateChanged = onStateChanged;
@@ -141,21 +174,28 @@ class S2SVoiceService {
       _ => 'French',
     };
     _instructions = [
+      'Respond with interleaved text and audio.',
       if (instructions.trim().isNotEmpty) instructions.trim(),
       'Respond in $spokenLanguage and keep spoken replies concise.',
     ].join('\n');
+    AppLogger.info('[S2S] Instructions set: $_instructions');
 
     try {
+      AppLogger.info('[S2S] Checking recorder permission');
       if (!await _recorder.hasPermission()) {
+        AppLogger.warn('[S2S] Recorder permission denied');
         onUnavailable();
         return false;
       }
+      AppLogger.info('[S2S] Preparing model...');
       await prepareModel(
         repo: repo,
         quantization: quantization,
         onProgress: onModelProgress,
       );
+      AppLogger.info('[S2S] Model prepared, starting recorder...');
       if (request != _startRequest) return false;
+      AppLogger.info('[S2S] Initializing SoLoud');
       await _soloud.init();
       if (request != _startRequest) return false;
       final port = _server.port;
@@ -171,8 +211,10 @@ class S2SVoiceService {
         path: '/v1/realtime',
         queryParameters: {'model': _repoQuant},
       );
+      AppLogger.info('[S2S] Connecting to WebSocket: $url');
       final socket = await WebSocket.connect(url.toString())
           .timeout(const Duration(seconds: 15));
+      AppLogger.info('[S2S] WebSocket connected');
       if (request != _startRequest) {
         await socket.close(WebSocketStatus.normalClosure);
         return false;
@@ -182,30 +224,35 @@ class S2SVoiceService {
       _socketSubscription = socket.listen(
         _onSocketMessage,
         onError: (Object error, StackTrace stack) {
-          AppLogger.error('S2S websocket failed: $error');
+          AppLogger.error('[S2S] WebSocket error: $error');
           if (_enabled) _onError?.call(error.toString());
           unawaited(stop());
         },
         onDone: () {
           if (_enabled) {
-            AppLogger.error('S2S websocket closed unexpectedly');
+            AppLogger.error('[S2S] WebSocket closed unexpectedly');
             _onError?.call('The local speech model connection closed.');
             unawaited(stop());
           }
         },
       );
+      AppLogger.info('[S2S] Sending session.update');
       _sendEvent({
         'type': 'session.update',
         'session': {
-          'modalities': ['text', 'audio'],
+          'type': 'realtime',
+          'output_modalities': ['text', 'audio'],
           'instructions': _instructions,
           'voice': _voice,
-          'input_audio_format': 'pcm16',
-          'output_audio_format': 'pcm16',
-          'turn_detection': null,
+          'audio': {
+            'input': {'format': {'type': 'pcm16', 'rate': _sampleRate}},
+            'output': {'format': {'type': 'pcm16', 'rate': 24000}},
+          },
         },
       });
+      AppLogger.info('[S2S] Waiting for session.ready...');
       await _sessionReady!.future.timeout(const Duration(seconds: 20));
+      AppLogger.info('[S2S] Session ready!');
       if (request != _startRequest) return false;
 
       final stream = await _recorder.startStream(
@@ -213,9 +260,6 @@ class S2SVoiceService {
           encoder: AudioEncoder.pcm16bits,
           sampleRate: _sampleRate,
           numChannels: 1,
-          autoGain: true,
-          echoCancel: true,
-          noiseSuppress: true,
         ),
       );
       if (request != _startRequest) {
@@ -227,21 +271,23 @@ class S2SVoiceService {
       _audioSubscription = stream.listen(
         _onAudioData,
         onError: (Object error, StackTrace stack) {
-          AppLogger.error('S2S microphone stream failed: $error');
+          AppLogger.error('[S2S] Microphone stream error: $error');
           if (_enabled) _onError?.call(error.toString());
           unawaited(stop());
         },
         onDone: () {
           if (_enabled) {
+            AppLogger.warn('[S2S] Microphone stream ended unexpectedly');
             _onError?.call('Microphone audio stream ended unexpectedly.');
             unawaited(stop());
           }
         },
       );
+      AppLogger.info('[S2S] S2S session started successfully');
       onStateChanged();
       return true;
     } catch (error) {
-      AppLogger.error('start local S2S voice failed: $error');
+      AppLogger.error('[S2S] Start failed: $error');
       await stop();
       onError(error.toString());
       return false;
@@ -256,6 +302,7 @@ class S2SVoiceService {
     try {
       final event = jsonDecode(rawMessage) as Map<String, dynamic>;
       final type = event['type']?.toString() ?? '';
+      AppLogger.info('[S2S] Received WS message: $type');
       if (type == 'session.created' || type == 'session.updated') {
         if (_sessionReady != null && !_sessionReady!.isCompleted) {
           _sessionReady!.complete();
@@ -267,6 +314,7 @@ class S2SVoiceService {
         final message = error is Map
             ? error['message']?.toString()
             : error?.toString();
+        AppLogger.error('[S2S] Server error: $message');
         _onError?.call(
           message ?? 'The speech model rejected the realtime session.',
         );
@@ -277,7 +325,10 @@ class S2SVoiceService {
           type == 'transcription.done') {
         final transcript =
             (event['transcript'] ?? event['text'])?.toString().trim() ?? '';
-        if (transcript.isNotEmpty) _onUserTranscript?.call(transcript);
+        if (transcript.isNotEmpty) {
+          AppLogger.info('[S2S] User transcript: $transcript');
+          _onUserTranscript?.call(transcript);
+        }
         return;
       }
       if (type == 'response.audio_transcript.delta' ||
@@ -316,6 +367,7 @@ class S2SVoiceService {
         }
         _responsePending = false;
         _assistantSpeaking = false;
+        _responseWatchdog?.cancel();
         _endAudioStream();
         _onAssistantTurnEnded?.call();
         _onStateChanged?.call();
@@ -353,7 +405,7 @@ class S2SVoiceService {
       sumSquares += sample * sample;
     }
     final rms = math.sqrt(sumSquares / _frameSamples);
-    final startThreshold = 0.018 - _sensitivity * 0.012;
+    final startThreshold = 0.005 - _sensitivity * 0.003;
 
     if (!_userSpeaking) {
       _preRoll.add(frame);
@@ -366,6 +418,7 @@ class S2SVoiceService {
       _userSpeaking = true;
       _quietSamples = 0;
       _streamEnergy = 0;
+      AppLogger.info('[S2S] Speech detected, user turn started');
       _onUserTurnStarted?.call('voice');
       for (final buffered in _preRoll) {
         _sendAudio(buffered);
@@ -398,6 +451,9 @@ class S2SVoiceService {
     _preRoll.clear();
     _quietSamples = 0;
     if (_streamEnergy == 0) return;
+    AppLogger.info(
+      '[S2S] User turn committed, sending ${(_streamEnergy / 1024).round()} KB audio, requesting response',
+    );
     _streamEnergy = 0;
     _sendEvent({'type': 'input_audio_buffer.commit'});
     _responsePending = true;
@@ -409,10 +465,25 @@ class S2SVoiceService {
         'modalities': ['text', 'audio'],
       },
     });
+    _responseWatchdog?.cancel();
+    _responseWatchdog = Timer(const Duration(seconds: 30), () {
+      if (_responsePending && !_receivedAudio && !_receivedText) {
+        AppLogger.error(
+          '[S2S] No response from model within 30s. The model may not support realtime audio.',
+        );
+        _onError?.call(
+          'Aucune réponse du modèle S2S. Ce modèle ne supporte peut-être pas l\'API temps réel (audio). Essayez un autre modèle ou le mode Pipeline.',
+        );
+        _responsePending = false;
+        _onAssistantTurnEnded?.call();
+        _onStateChanged?.call();
+      }
+    });
   }
 
   void _cancelResponseForBargeIn() {
     if (!_responsePending && !_assistantSpeaking) return;
+    _responseWatchdog?.cancel();
     _sendEvent({'type': 'response.cancel'});
     _sendEvent({'type': 'input_audio_buffer.clear'});
     _responsePending = false;
@@ -474,6 +545,7 @@ class S2SVoiceService {
     final cancelStartup = _starting;
     ++_startRequest;
     _enabled = false;
+    _responseWatchdog?.cancel();
     _resetAudioState();
     await _audioSubscription?.cancel();
     _audioSubscription = null;

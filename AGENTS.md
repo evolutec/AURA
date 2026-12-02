@@ -58,9 +58,35 @@ AURA est un assistant IA multiplateforme (Android, iOS, Windows, Linux, macOS) c
 ## Règles
 - Toute page/écran avec une liste de contenu long doit être rendue dans un `SingleChildScrollView` (ou `ListView`) pour éviter le "bottom overflowed".
 
+## Système vocal (full voice)
+
+Deux modes vocaux, sélectionnables dans `Paramètres > Voix`, pilotés par le bouton mode vocal du composeur. Le modèle de **raisonnement** (local/cloud) est choisi indépendamment dans `chat_composer` et n'est pas lié au moteur vocal.
+
+### Mode Pipeline (recommandé)
+`Micro → ASR (Whisper.cpp / Fluid Speech Pro) → LLM (local ou cloud) → TTS (natif plateforme via flutter_tts)`.
+- ASR whisper : `flutter_whisper_ggml`, modèles `small-q5_1` / `medium-q5_0` / `large-v3-turbo-q5_0` (fichiers `ggml-<id>.bin`).
+- ASR fluidSpeech : Fluid Speech Pro Q8_0 (desktop uniquement).
+- VAD + barge-in + réduction bruit/écho côté client (`record`).
+
+### Mode S2S (expérimental)
+Voix-à-voix via WebSocket temps réel de `llama-server` (`/v1/realtime`, pcm16 16 kHz in / 24 kHz out, SoLoud).
+- Modèle GGUF compatible S2S (repo + quant saisis librement, ex. `LiquidAI/LFM3-Omni-2B-GGUF` Q4_K_M).
+- Événements : `session.update`, `input_audio_buffer.append/commit`, `response.create`, réception `response.audio.delta` / `response.audio_transcript.delta`.
+- ⚠️ L'API realtime de llama.cpp ne supporte la **génération audio** que pour peu de modèles ; beaucoup d'omni GGUF (ex. Qwen2.5-Omni-3B) ne font qu'audio→texte. Si aucun audio reçu, message d'erreur explicite → utiliser le mode Pipeline.
+
+### Téléchargement & gestion
+- Modèles vocaux téléchargés via le **DownloadManager** partagé dans `modelsDir/voice/`.
+- `_ensureVoiceModelFile()` (main.dart) : skip le téléchargement si le fichier existe déjà (nom/taille) → pas de re-téléchargement au redémarrage.
+- Table des modèles S2S téléchargés dans les paramètres (taille + suppression).
+- Repo S2S hors catalogue → fallback téléchargement direct HuggingFace par llama-server.
+
+### Concurrence
+S2S et modèles de chat locaux = processus `llama-server` séparés (ports distincts, instances indépendantes) → peuvent coexister. Limite = VRAM (les deux `-ngl 999`).
+
 ## Statut actuel
 - Navigation de la barre latérale de la modale de paramètres corrigée.
 - Toutes les catégories de paramètres ont des pages.
 - Modèles locaux : sélecteur de dossier + téléchargement simulé.
 - Les paramètres persistent après redémarrage.
 - La DLL native du cœur se charge avec succès sur Windows.
+- Système vocal : mode Pipeline (Whisper/Fluid + LLM + TTS) opérationnel ; mode S2S expérimental (dépend du modèle GGUF et du support realtime de llama.cpp).

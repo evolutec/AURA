@@ -55,11 +55,11 @@ class LlamaServerProcess {
     }
   }
 
-  Future<void> start(String modelPath, {String? mmprojPath, int? port}) async {
+  Future<void> start(String modelPath, {String? mmprojPath, int? port, bool reasoningOff = false}) async {
     _modelPath = modelPath;
     _mmprojPath = mmprojPath;
     _hfRepo = null;
-    _reasoningOff = false;
+    _reasoningOff = reasoningOff;
     if (port != null) fixedPort = port;
     if (fixedPort != null && await _healthCheck(fixedPort!)) {
       _port = fixedPort;

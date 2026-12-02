@@ -19,6 +19,10 @@ class DuplexVoicePage extends StatefulWidget {
     required this.loadedS2SModel,
     required this.onPrepareAsrModel,
     required this.onPrepareS2SModel,
+    required this.listS2SModels,
+    required this.onDeleteS2SModel,
+    required this.listAsrEngines,
+    required this.onDeleteAsrEngine,
   });
 
   final DuplexVoiceSettings settings;
@@ -41,6 +45,10 @@ class DuplexVoicePage extends StatefulWidget {
     ValueChanged<double> onProgress,
   )
   onPrepareS2SModel;
+  final List<Map<String, dynamic>> Function() listS2SModels;
+  final Future<void> Function(String path) onDeleteS2SModel;
+  final List<Map<String, dynamic>> Function() listAsrEngines;
+  final Future<void> Function(String path) onDeleteAsrEngine;
 
   @override
   State<DuplexVoicePage> createState() => _DuplexVoicePageState();
@@ -200,8 +208,6 @@ class _DuplexVoicePageState extends State<DuplexVoicePage> {
         if (settings.mode == 'pipeline') ...[
           _pipelineAsrCard(colors, l, settings),
           const SizedBox(height: 16),
-          _chatModelCard(colors, l, settings),
-          const SizedBox(height: 16),
           _ttsCard(colors, l, settings),
         ] else ...[
           _s2sCard(colors, l, settings),
@@ -354,6 +360,7 @@ class _DuplexVoicePageState extends State<DuplexVoicePage> {
       ],
       if (_preparingModel) _progress(colors),
       if (_prepareError != null) _error(colors),
+      ..._asrEnginesSection(colors, settings),
       Divider(height: 1, color: colors.border),
       _dropdownRow(
         colors,
@@ -369,132 +376,116 @@ class _DuplexVoicePageState extends State<DuplexVoicePage> {
     ]);
   }
 
-  Widget _chatModelCard(
+  List<Widget> _asrEnginesSection(
     SettingsColors colors,
-    AppLocalizations l,
     DuplexVoiceSettings settings,
   ) {
-    final providers = widget.cloudProviders.where((p) => p.enabled).toList();
-    final cloudProvider = providers
-        .where((p) => p.id == settings.cloudProviderId)
-        .firstOrNull;
-    final cloudModels = cloudProvider?.models ?? const <String>[];
-    final models = settings.provider == 'cloud'
-        ? cloudModels
-        : widget.localModels;
-    final modelValue = models.contains(settings.model) ? settings.model : null;
-    return _card(colors, l.voiceModel, [
-      Text(
-        l.voiceModelDescription,
-        style: TextStyle(fontSize: 13, color: colors.muted),
+    final engines = widget.listAsrEngines();
+    if (engines.isEmpty) return const [];
+    return [
+      const SizedBox(height: 12),
+      _asrEnginesTable(colors, settings, engines),
+    ];
+  }
+
+  Widget _asrEnginesTable(
+    SettingsColors colors,
+    DuplexVoiceSettings settings,
+    List<Map<String, dynamic>> engines,
+  ) {
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.panel,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: colors.border),
       ),
-      const SizedBox(height: 14),
-      _dropdownRow(
-        colors,
-        l.voiceProvider,
-        DropdownButton<String>(
-          value: settings.provider,
-          dropdownColor: colors.panel2,
-          underline: const SizedBox(),
-          items: [
-            DropdownMenuItem(value: 'local', child: Text(l.localModels)),
-            DropdownMenuItem(value: 'cloud', child: Text(l.cloudProviders)),
-          ],
-          onChanged: (provider) {
-            if (provider == null) return;
-            final cloudProvider =
-                providers
-                    .where((item) => item.id == settings.cloudProviderId)
-                    .firstOrNull ??
-                providers.firstOrNull;
-            final availableModels = provider == 'cloud'
-                ? cloudProvider?.models ?? const <String>[]
-                : widget.localModels;
-            widget.onChanged(
-              settings.copyWith(
-                provider: provider,
-                cloudProviderId: provider == 'cloud'
-                    ? cloudProvider?.id ?? ''
-                    : '',
-                model: availableModels.contains(settings.model)
-                    ? settings.model
-                    : availableModels.firstOrNull ?? '',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Text(
+              'Moteurs de reconnaissance (${engines.length})',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: colors.text,
               ),
-            );
-          },
-        ),
+            ),
+          ),
+          ...engines.map((e) => _asrEngineRow(colors, settings, e)),
+        ],
       ),
-      if (settings.provider == 'cloud') ...[
-        Divider(height: 1, color: colors.border),
-        _dropdownRow(
-          colors,
-          l.cloudProviders,
-          DropdownButton<String>(
-            value: providers.any((p) => p.id == settings.cloudProviderId)
-                ? settings.cloudProviderId
-                : null,
-            hint: Text(l.cloudProviders),
-            dropdownColor: colors.panel2,
-            underline: const SizedBox(),
-            items: providers
-                .map(
-                  (provider) => DropdownMenuItem(
-                    value: provider.id,
-                    child: Text(provider.name, overflow: TextOverflow.ellipsis),
-                  ),
-                )
-                .toList(),
-            onChanged: (id) {
-              if (id == null) return;
-              final provider = providers.firstWhere((p) => p.id == id);
-              widget.onChanged(
-                settings.copyWith(
-                  cloudProviderId: id,
-                  model: provider.models.contains(settings.model)
-                      ? settings.model
-                      : provider.models.firstOrNull ?? '',
+    );
+  }
+
+  Widget _asrEngineRow(
+    SettingsColors colors,
+    DuplexVoiceSettings settings,
+    Map<String, dynamic> engine,
+  ) {
+    final id = engine['id']?.toString() ?? '';
+    final type = engine['type']?.toString() ?? '';
+    final name = engine['name']?.toString() ?? id;
+    final size = (engine['size'] as int?) ?? 0;
+    final path = engine['path']?.toString() ?? '';
+    final isActive = type == 'whisper'
+        ? settings.asrEngine == 'whisper' && settings.whisperModel == id
+        : settings.asrEngine == 'fluidSpeech';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: colors.border)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isActive ? Icons.check_circle : Icons.circle_outlined,
+            size: 16,
+            color: isActive ? Colors.green.shade600 : colors.muted,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: TextStyle(fontSize: 13, color: colors.text),
+                  overflow: TextOverflow.ellipsis,
                 ),
-              );
+                Text(
+                  '${type == 'whisper' ? 'Whisper' : 'Fluid Speech Pro'} · ${_formatSize(size)}',
+                  style: TextStyle(fontSize: 11, color: colors.muted),
+                ),
+              ],
+            ),
+          ),
+          if (!isActive)
+            TextButton(
+              onPressed: () {
+                if (type == 'whisper') {
+                  widget.onChanged(
+                    settings.copyWith(asrEngine: 'whisper', whisperModel: id),
+                  );
+                } else {
+                  widget.onChanged(settings.copyWith(asrEngine: 'fluidSpeech'));
+                }
+              },
+              child: const Text('Activer'),
+            ),
+          IconButton(
+            tooltip: 'Supprimer',
+            icon: const Icon(Icons.delete_outline, size: 18),
+            color: Colors.red.shade400,
+            onPressed: () async {
+              await widget.onDeleteAsrEngine(path);
+              if (mounted) setState(() {});
             },
           ),
-        ),
-      ],
-      Divider(height: 1, color: colors.border),
-      _dropdownRow(
-        colors,
-        l.voiceModelChoice,
-        DropdownButton<String>(
-          value: modelValue,
-          hint: Text(
-            models.isEmpty
-                ? settings.provider == 'local'
-                      ? l.voiceNoLocalModels
-                      : l.voiceNoCloudModels
-                : l.voiceModelChoice,
-          ),
-          dropdownColor: colors.panel2,
-          underline: const SizedBox(),
-          items: models
-              .map(
-                (model) => DropdownMenuItem(
-                  value: model,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 250),
-                    child: Text(model, overflow: TextOverflow.ellipsis),
-                  ),
-                ),
-              )
-              .toList(),
-          onChanged: models.isEmpty
-              ? null
-              : (model) {
-                  if (model != null) {
-                    widget.onChanged(settings.copyWith(model: model));
-                  }
-                },
-        ),
+        ],
       ),
-    ]);
+    );
   }
 
   Widget _s2sCard(
@@ -570,7 +561,122 @@ class _DuplexVoicePageState extends State<DuplexVoicePage> {
           style: TextStyle(fontSize: 12, color: colors.muted),
         ),
       ],
+      ..._s2sModelsSection(colors, settings),
     ]);
+  }
+
+  List<Widget> _s2sModelsSection(
+    SettingsColors colors,
+    DuplexVoiceSettings settings,
+  ) {
+    final models = widget.listS2SModels();
+    if (models.isEmpty) return const [];
+    return [
+      const SizedBox(height: 12),
+      _s2sModelsTable(colors, settings, models),
+    ];
+  }
+
+  Widget _s2sModelsTable(
+    SettingsColors colors,
+    DuplexVoiceSettings settings,
+    List<Map<String, dynamic>> models,
+  ) {
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.panel,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Text(
+              'Modèles S2S téléchargés (${models.length})',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: colors.text,
+              ),
+            ),
+          ),
+          ...models.map((m) => _s2sModelRow(colors, settings, m)),
+        ],
+      ),
+    );
+  }
+
+  Widget _s2sModelRow(
+    SettingsColors colors,
+    DuplexVoiceSettings settings,
+    Map<String, dynamic> model,
+  ) {
+    final name = model['name']?.toString() ?? model['id']?.toString() ?? '';
+    final size = (model['size'] as int?) ?? 0;
+    final path = model['path']?.toString() ?? '';
+    final repo = model['s2s_repo']?.toString() ?? '';
+    final quant = model['s2s_quant']?.toString() ?? '';
+    final isActive = repo.isNotEmpty &&
+        settings.s2sModelRepo == repo &&
+        settings.s2sQuantization == quant;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: colors.border)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isActive ? Icons.check_circle : Icons.graphic_eq,
+            size: 16,
+            color: isActive ? Colors.green.shade600 : colors.accent,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: TextStyle(fontSize: 13, color: colors.text),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  _formatSize(size),
+                  style: TextStyle(fontSize: 11, color: colors.muted),
+                ),
+              ],
+            ),
+          ),
+          if (!isActive && repo.isNotEmpty)
+            TextButton(
+              onPressed: () => widget.onChanged(
+                settings.copyWith(s2sModelRepo: repo, s2sQuantization: quant),
+              ),
+              child: const Text('Activer'),
+            ),
+          IconButton(
+            tooltip: 'Supprimer',
+            icon: const Icon(Icons.delete_outline, size: 18),
+            color: Colors.red.shade400,
+            onPressed: () async {
+              await widget.onDeleteS2SModel(path);
+              if (mounted) setState(() {});
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes <= 0) return '';
+    const gb = 1024 * 1024 * 1024;
+    const mb = 1024 * 1024;
+    if (bytes >= gb) return '${(bytes / gb).toStringAsFixed(2)} Go';
+    return '${(bytes / mb).toStringAsFixed(0)} Mo';
   }
 
   Widget _s2sVoiceCard(
@@ -724,13 +830,24 @@ class _DuplexVoicePageState extends State<DuplexVoicePage> {
     required bool canPrepare,
     required VoidCallback onPressed,
   }) {
+    if (loaded) {
+      final green = Colors.green.shade600;
+      return FilledButton.icon(
+        onPressed: null,
+        style: FilledButton.styleFrom(
+          backgroundColor: green.withValues(alpha: 0.18),
+          foregroundColor: green,
+          disabledBackgroundColor: green.withValues(alpha: 0.18),
+          disabledForegroundColor: green,
+        ),
+        icon: const Icon(Icons.check_circle, size: 18),
+        label: Text(loadedLabel),
+      );
+    }
     return FilledButton.icon(
-      onPressed: _preparingModel || loaded || !canPrepare ? null : onPressed,
-      icon: Icon(
-        loaded ? Icons.check_circle_outline : Icons.download,
-        size: 18,
-      ),
-      label: Text(loaded ? loadedLabel : l.whisperDownload),
+      onPressed: _preparingModel || !canPrepare ? null : onPressed,
+      icon: const Icon(Icons.download, size: 18),
+      label: Text(l.whisperDownload),
     );
   }
 

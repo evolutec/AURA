@@ -174,6 +174,7 @@ class DuplexVoiceService {
 
   bool _enabled = false;
   bool _starting = false;
+  bool _stopping = false;
   int _startRequest = 0;
   bool _listening = false;
   bool _speaking = false;
@@ -203,10 +204,31 @@ class DuplexVoiceService {
   VoidCallback? _onInterruption;
   ValueChanged<String>? _onTranscript;
 
+  /// Répertoire personnalisé pour les modèles vocaux (défini via DownloadManager)
+  String? _customModelDirectory;
+
+  /// Chemin complet du fichier modèle Whisper (défini via DownloadManager)
+  String? _customWhisperPath;
+
   bool get isEnabled => _enabled;
   bool get isListening => _listening;
   bool get isSpeaking => _speaking;
   String? get loadedModelId => _loadedModelId;
+
+  /// Définit le répertoire personnalisé pour les modèles vocaux
+  void setCustomModelDirectory(String? directory) {
+    _customModelDirectory = directory;
+  }
+
+  /// Définit le chemin complet du fichier modèle Whisper
+  void setWhisperModelPath(String? path) {
+    _customWhisperPath = path;
+  }
+
+  /// Définit le chemin personnalisé pour le modèle Fluid Speech Pro
+  void setFluidSpeechModelPath(String? path) {
+    _fluidSpeech.setCustomModelPath(path);
+  }
   String? get loadedAsrEngine => _loadedAsrEngine;
   String? get loadedAsrKey => _loadedModelId == null || _loadedAsrEngine == null
       ? null
@@ -272,18 +294,30 @@ class DuplexVoiceService {
     WhisperModel model,
     ValueChanged<double> onProgress,
   ) async {
-    final directory = await _getModelDirectory();
-    final nextWhisper = await FlutterWhisper.loadModel(
-      model: model,
-      modelDirectory: directory,
-      config: const WhisperModelConfig(useGpu: false),
-      onDownloadProgress: (progress) {
-        onProgress(progress.fraction * 0.7);
-      },
-      onModelProgress: (progress) {
-        onProgress(0.7 + progress / 100 * 0.3);
-      },
-    );
+    final FlutterWhisper nextWhisper;
+    if (_customWhisperPath != null && File(_customWhisperPath!).existsSync()) {
+      // Chargement direct depuis le fichier local (aucun téléchargement)
+      nextWhisper = await FlutterWhisper.load(
+        modelPath: _customWhisperPath!,
+        config: const WhisperModelConfig(useGpu: false),
+        onModelProgress: (progress) {
+          onProgress(0.7 + progress / 100 * 0.3);
+        },
+      );
+    } else {
+      final directory = await _getModelDirectory();
+      nextWhisper = await FlutterWhisper.loadModel(
+        model: model,
+        modelDirectory: directory,
+        config: const WhisperModelConfig(useGpu: false),
+        onDownloadProgress: (progress) {
+          onProgress(progress.fraction * 0.7);
+        },
+        onModelProgress: (progress) {
+          onProgress(0.7 + progress / 100 * 0.3);
+        },
+      );
+    }
     final previous = _whisper;
     await _fluidSpeech.stop();
     _whisper = nextWhisper;
@@ -294,6 +328,7 @@ class DuplexVoiceService {
   }
 
   Future<String> _getModelDirectory() async {
+    if (_customModelDirectory != null) return _customModelDirectory!;
     if (_cacheDirectory.isNotEmpty) return _cacheDirectory;
     final support = await getApplicationSupportDirectory();
     _cacheDirectory = '${support.path}${Platform.pathSeparator}aura_whisper';
@@ -329,8 +364,19 @@ class DuplexVoiceService {
     required ValueChanged<String> onError,
     required ValueChanged<double> onModelProgress,
   }) async {
-    if (_enabled) return true;
-    if (_starting) return false;
+    AppLogger.info(
+      '[Pipeline] Starting voice mode: engine=${settings.asrEngine}, '
+      'model=${settings.asrEngine == 'fluidSpeech' ? settings.fluidSpeechModel : settings.whisperModel}, '
+      'lang=${settings.recognitionLocale}, tts=${settings.ttsLocale}',
+    );
+    if (_enabled) {
+      AppLogger.info('[Pipeline] Already enabled, returning true');
+      return true;
+    }
+    if (_starting) {
+      AppLogger.info('[Pipeline] Already starting, returning false');
+      return false;
+    }
     _starting = true;
     final startRequest = ++_startRequest;
     _onTranscript = onTranscript;
@@ -338,14 +384,17 @@ class DuplexVoiceService {
     _onStateChanged = onStateChanged;
     _onError = onError;
     _recognitionLanguage = _whisperLanguage(settings.recognitionLocale);
-    _voiceStartThreshold = 0.018 - settings.sensitivity * 0.012;
+    _voiceStartThreshold = 0.005 - settings.sensitivity * 0.003;
     _recognitionEngine = settings.asrEngine;
 
     try {
+      AppLogger.info('[Pipeline] Checking recorder permission');
       if (!await _recorder.hasPermission()) {
+        AppLogger.warn('[Pipeline] Recorder permission denied');
         onUnavailable();
         return false;
       }
+      AppLogger.info('[Pipeline] Preparing ASR model...');
       await prepareModel(
         settings.asrEngine,
         settings.asrEngine == 'fluidSpeech'
@@ -353,10 +402,12 @@ class DuplexVoiceService {
             : settings.whisperModel,
         onProgress: onModelProgress,
       );
+      AppLogger.info('[Pipeline] ASR model ready');
       if (startRequest != _startRequest) {
         await releaseModels();
         return false;
       }
+      AppLogger.info('[Pipeline] Configuring TTS');
       await _tts.awaitSpeakCompletion(true);
       await _tts.setLanguage(settings.ttsLocale);
       await _tts.setSpeechRate(settings.rate);
@@ -372,14 +423,12 @@ class DuplexVoiceService {
       }
       if (startRequest != _startRequest) return false;
 
+      AppLogger.info('[Pipeline] Starting microphone stream');
       final stream = await _recorder.startStream(
         const RecordConfig(
           encoder: AudioEncoder.pcm16bits,
           sampleRate: _sampleRate,
           numChannels: 1,
-          autoGain: true,
-          echoCancel: true,
-          noiseSuppress: true,
         ),
       );
       if (startRequest != _startRequest) {
@@ -392,22 +441,23 @@ class DuplexVoiceService {
       _audioSubscription = stream.listen(
         _onAudioData,
         onError: (Object error, StackTrace stack) {
-          AppLogger.error('duplex microphone stream failed: $error');
+          AppLogger.error('[Pipeline] Microphone stream failed: $error');
           if (_enabled) _onError?.call(error.toString());
           unawaited(stop());
         },
         onDone: () {
           if (_enabled) {
-            AppLogger.error('duplex microphone stream ended unexpectedly');
+            AppLogger.warn('[Pipeline] Microphone stream ended unexpectedly');
             _onError?.call('Microphone audio stream ended unexpectedly.');
             unawaited(stop());
           }
         },
       );
+      AppLogger.info('[Pipeline] Voice mode started successfully');
       onStateChanged();
       return true;
     } catch (e) {
-      AppLogger.error('start local voice pipeline failed: $e');
+      AppLogger.error('[Pipeline] Start failed: $e');
       await stop();
       onError(e.toString());
       return false;
@@ -416,8 +466,17 @@ class DuplexVoiceService {
     }
   }
 
+  bool _firstAudioLogged = false;
+
   void _onAudioData(Uint8List bytes) {
     if (!_enabled) return;
+    if (!_firstAudioLogged && bytes.isNotEmpty) {
+      _firstAudioLogged = true;
+      final preview = bytes.take(8).map((b) => b.toRadixString(16)).join(' ');
+      AppLogger.info(
+        '[Pipeline] First audio bytes received: ${bytes.length}, preview=[$preview]',
+      );
+    }
     var index = 0;
     if (_pendingLowByte != null && bytes.isNotEmpty) {
       var sample = _pendingLowByte! | (bytes[0] << 8);
@@ -437,6 +496,8 @@ class DuplexVoiceService {
     if (index < bytes.length) _pendingLowByte = bytes[index];
   }
 
+  int _energyLogCounter = 0;
+
   void _appendNormalizedSample(double sample) {
     _inputFrame.add(sample);
     if (_inputFrame.length < _frameSize) return;
@@ -452,8 +513,20 @@ class DuplexVoiceService {
       _preRoll.removeRange(0, _preRoll.length - _preRollSamples);
     }
 
+    // Log d'énergie toutes les ~2s pour diagnostiquer la détection vocale
+    _energyLogCounter++;
+    if (_energyLogCounter >= 100) {
+      _energyLogCounter = 0;
+      AppLogger.info(
+        '[Pipeline] audio energy=${energy.toStringAsFixed(4)} '
+        'threshold=${_voiceStartThreshold.toStringAsFixed(4)} '
+        'speechSamples=${_speechSamples.length}',
+      );
+    }
+
     if (_speechSamples.isEmpty) {
       if (energy >= _voiceStartThreshold) {
+        AppLogger.info('[Pipeline] Speech started (energy=${energy.toStringAsFixed(4)})');
         _speechSamples = _speaking
             ? List<double>.of(frame)
             : List<double>.of(_preRoll);
@@ -483,6 +556,9 @@ class DuplexVoiceService {
 
     final end = math.max(0, _speechSamples.length - _quietSamples);
     final samples = Float32List.fromList(_speechSamples.sublist(0, end));
+    AppLogger.info(
+      '[Pipeline] Speech segment captured: ${(samples.length / _sampleRate).toStringAsFixed(1)}s, transcribing',
+    );
     _resetAudioBuffers();
     _transcriptionQueue = _transcriptionQueue.then((_) => _transcribe(samples));
   }
@@ -501,6 +577,9 @@ class DuplexVoiceService {
       return;
     }
     try {
+      AppLogger.info(
+        '[Pipeline] Transcribing with ${_recognitionEngine == 'fluidSpeech' ? 'Fluid Speech Pro' : 'Whisper'}',
+      );
       final text = _recognitionEngine == 'fluidSpeech'
           ? (await _fluidSpeech.transcribe(samples)).trim()
           : (await whisper!.transcribe(
@@ -517,14 +596,18 @@ class DuplexVoiceService {
                     : null,
               ),
             )).text.trim();
-      if (!_enabled || text.isEmpty || _isEcho(text)) return;
+      if (!_enabled || text.isEmpty || _isEcho(text)) {
+        AppLogger.info('[Pipeline] Transcription empty or echo, ignored');
+        return;
+      }
+      AppLogger.info('[Pipeline] Transcript: $text');
       if (_speaking) {
         _onInterruption?.call();
         await interruptOutput();
       }
       _onTranscript?.call(text);
     } catch (e) {
-      AppLogger.error('local ASR transcription failed: $e');
+      AppLogger.error('[Pipeline] Transcription failed: $e');
       if (_enabled) _onError?.call(e.toString());
     }
   }
@@ -609,32 +692,58 @@ class DuplexVoiceService {
   }
 
   Future<void> interruptOutput() async {
+    AppLogger.info('[Pipeline] interruptOutput: begin (speaking=$_speaking)');
     _outputGeneration++;
     _pendingText = '';
     _spokenResponse = '';
-    try {
-      await _tts.stop();
-    } catch (e) {
-      AppLogger.error('stop duplex TTS failed: $e');
+    // N'arrête le TTS que s'il parle réellement (flutter_tts.stop() peut
+    // planter nativement s'il est appelé alors qu'aucune parole n'est en cours).
+    if (_speaking || _currentlySpoken.isNotEmpty) {
+      try {
+        await _tts.stop();
+        AppLogger.info('[Pipeline] interruptOutput: tts stopped');
+      } catch (e) {
+        AppLogger.error('stop duplex TTS failed: $e');
+      }
+    } else {
+      AppLogger.info('[Pipeline] interruptOutput: tts not speaking, skip stop');
     }
     _currentlySpoken = '';
     _speaking = false;
+    AppLogger.info('[Pipeline] interruptOutput: notifying state');
     _onStateChanged?.call();
+    AppLogger.info('[Pipeline] interruptOutput: done');
   }
 
   Future<void> stop() async {
+    if (_stopping) {
+      AppLogger.info('[Pipeline] stop() already stopping, skip');
+      return;
+    }
+    _stopping = true;
+    AppLogger.info('[Pipeline] stop() begin');
     ++_startRequest;
     _enabled = false;
     _echoExpireTimer?.cancel();
-    await _audioSubscription?.cancel();
-    _audioSubscription = null;
-    if (await _recorder.isRecording()) {
-      try {
-        await _recorder.stop();
-      } catch (e) {
-        AppLogger.error('stop duplex recorder failed: $e');
-      }
+    AppLogger.info('[Pipeline] stop() cancelling audio subscription');
+    try {
+      await _audioSubscription?.cancel();
+    } catch (e) {
+      AppLogger.error('cancel duplex audio subscription failed: $e');
     }
+    _audioSubscription = null;
+    // Laisse le callback natif du micro se terminer avant d'arrêter le recorder
+    // (évite un crash natif du plugin record sur Windows).
+    await Future.delayed(const Duration(milliseconds: 150));
+    AppLogger.info('[Pipeline] stop() stopping recorder');
+    try {
+      if (await _recorder.isRecording()) {
+        await _recorder.stop();
+      }
+    } catch (e) {
+      AppLogger.error('stop duplex recorder failed: $e');
+    }
+    AppLogger.info('[Pipeline] stop() recorder stopped');
     if (Platform.isIOS) {
       try {
         await _tts.autoStopSharedSession(true);
@@ -648,8 +757,25 @@ class DuplexVoiceService {
     _pendingText = '';
     _spokenResponse = '';
     final whisper = _whisper;
-    if (whisper != null) whisper.cancel();
+    if (whisper != null) {
+      // Attend la fin d'une éventuelle transcription en cours avant d'annuler
+      // (annuler pendant une transcription native peut planter whisper.cpp).
+      AppLogger.info('[Pipeline] stop() awaiting transcription queue');
+      try {
+        await _transcriptionQueue.timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      AppLogger.info('[Pipeline] stop() cancelling whisper');
+      try {
+        whisper.cancel();
+      } catch (e) {
+        AppLogger.error('cancel duplex whisper failed: $e');
+      }
+      AppLogger.info('[Pipeline] stop() whisper cancelled');
+    }
+    AppLogger.info('[Pipeline] stop() interrupting output');
     await interruptOutput();
+    AppLogger.info('[Pipeline] stop() done');
+    _stopping = false;
     _onStateChanged?.call();
   }
 

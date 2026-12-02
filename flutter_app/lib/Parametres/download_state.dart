@@ -19,8 +19,14 @@ class DownloadTask {
   /// Nom de fichier explicite (sans extension ajoutée) ou `null`.
   final String? fileName;
 
+  /// Extension de fichier (défaut: 'gguf').
+  final String extension;
+
   /// Tâche masquée (ex. mmproj) : exclue du panneau et de la pastille.
   final bool hidden;
+
+  /// Chemin du fichier téléchargé (rempli après completion).
+  String? filePath;
 
   double progress = 0;
   bool paused = false;
@@ -33,6 +39,7 @@ class DownloadTask {
     this.modelId,
     this.subdir,
     this.fileName,
+    this.extension = 'gguf',
     this.hidden = false,
   });
 }
@@ -198,6 +205,7 @@ class DownloadManager extends ChangeNotifier {
     String? fileName,
     String? modelId,
     bool hidden = false,
+    String extension = 'gguf',
   }) {
     if (tasks.any((t) => t.id == id && !t.completed)) {
       _banner('$name already downloading');
@@ -222,6 +230,7 @@ class DownloadManager extends ChangeNotifier {
       modelId: modelId,
       subdir: subdir,
       fileName: fileName,
+      extension: extension,
       hidden: hidden,
     );
     tasks.add(task);
@@ -245,7 +254,7 @@ class DownloadManager extends ChangeNotifier {
     if (task.subdir != null) {
       Directory(dir).createSync(recursive: true);
     }
-    final file = File('$dir${Platform.pathSeparator}$safeName.gguf');
+    final file = File('$dir${Platform.pathSeparator}$safeName.${task.extension}');
     try {
       final client = HttpClient();
       final req = await client.getUrl(Uri.parse(url));
@@ -285,6 +294,7 @@ class DownloadManager extends ChangeNotifier {
       client.close();
       task.progress = 1.0;
       task.completed = true;
+      task.filePath = file.path;
       downloading.remove(task.id);
       downloaded.add(task.id);
       if (task.subdir != null) {
@@ -316,6 +326,21 @@ class DownloadManager extends ChangeNotifier {
     downloading.remove(task.id);
     notifyListeners();
     _banner('Cancelled ${task.name}');
+  }
+
+  /// Attend la fin du téléchargement et retourne le chemin du fichier local.
+  /// Retourne null si le téléchargement échoue ou est annulé.
+  Future<String?> waitForDownload(String id) async {
+    DownloadTask? task;
+    for (final t in tasks) {
+      if (t.id == id) task = t;
+    }
+    if (task == null) throw StateError('Task not found: $id');
+    while (!task.completed && !task.cancelled) {
+      await Future.delayed(const Duration(milliseconds: 300));
+    }
+    if (task.cancelled) return null;
+    return task.filePath;
   }
 
   void minimize() {

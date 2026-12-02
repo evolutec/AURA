@@ -58,6 +58,10 @@ class SettingsShell extends StatefulWidget {
     required this.loadedS2SModel,
     required this.onPrepareAsrModel,
     required this.onPrepareS2SModel,
+    required this.listS2SModels,
+    required this.onDeleteS2SModel,
+    required this.listAsrEngines,
+    required this.onDeleteAsrEngine,
     this.onExport,
     this.onImport,
     this.onShowToolHistory,
@@ -103,6 +107,10 @@ class SettingsShell extends StatefulWidget {
     ValueChanged<double> onProgress,
   )
   onPrepareS2SModel;
+  final List<Map<String, dynamic>> Function() listS2SModels;
+  final Future<void> Function(String path) onDeleteS2SModel;
+  final List<Map<String, dynamic>> Function() listAsrEngines;
+  final Future<void> Function(String path) onDeleteAsrEngine;
   final VoidCallback? onExport;
   final VoidCallback? onImport;
   final VoidCallback? onShowToolHistory;
@@ -337,6 +345,10 @@ class _SettingsShellState extends State<SettingsShell> {
           loadedS2SModel: widget.loadedS2SModel,
           onPrepareAsrModel: widget.onPrepareAsrModel,
           onPrepareS2SModel: widget.onPrepareS2SModel,
+          listS2SModels: widget.listS2SModels,
+          onDeleteS2SModel: widget.onDeleteS2SModel,
+          listAsrEngines: widget.listAsrEngines,
+          onDeleteAsrEngine: widget.onDeleteAsrEngine,
           onChanged: (settings) {
             setState(() => _voiceSettings = settings);
             widget.onVoiceSettingsChanged(settings);

@@ -391,6 +391,82 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String get _idleMinutes => _app.idleMinutes;
   set _idleMinutes(String v) => _app.idleMinutes = v;
 
+  List<dynamic> _voiceModelsCatalog() {
+    return [
+      {
+        'id': 'whisper-small-q5_1',
+        'name': 'Whisper Small Q5_1',
+        'download_url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
+        'size_mb': 466,
+        'extension': 'bin',
+        'fileName': 'ggml-small-q5_1',
+      },
+      {
+        'id': 'whisper-medium-q5_0',
+        'name': 'Whisper Medium Q5_0',
+        'download_url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin',
+        'size_mb': 1420,
+        'extension': 'bin',
+        'fileName': 'ggml-medium-q5_0',
+      },
+      {
+        'id': 'whisper-large-v3-turbo-q5_0',
+        'name': 'Whisper Large v3 Turbo Q5_0',
+        'download_url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin',
+        'size_mb': 1510,
+        'extension': 'bin',
+        'fileName': 'ggml-large-v3-turbo-q5_0',
+      },
+      {
+        'id': 'fluid-speech-pro-q8_0',
+        'name': 'Fluid Speech Pro Q8_0',
+        'download_url': 'https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-gguf/resolve/main/fluid-speech-pro-q8_0.gguf',
+        'size_mb': 941,
+        'extension': 'gguf',
+      },
+      {
+        'id': 's2s-lfm3-omni-2b-q4_k_m',
+        'name': 'LFM3-Omni-2B Q4_K_M',
+        'download_url': 'https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/main/LFM3-Omni-2B-Q4_K_M.gguf',
+        'mmproj_url': 'https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/main/mmproj-LFM3-Omni-2B-Q4_K_M.gguf',
+        'size_mb': 1049,
+        'extension': 'gguf',
+        's2s_repo': 'LiquidAI/LFM3-Omni-2B-GGUF',
+        's2s_quant': 'Q4_K_M',
+      },
+      {
+        'id': 's2s-lfm3-omni-2b-q8_0',
+        'name': 'LFM3-Omni-2B Q8_0',
+        'download_url': 'https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/main/LFM3-Omni-2B-Q8_0.gguf',
+        'mmproj_url': 'https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/main/mmproj-LFM3-Omni-2B-Q8_0.gguf',
+        'size_mb': 1761,
+        'extension': 'gguf',
+        's2s_repo': 'LiquidAI/LFM3-Omni-2B-GGUF',
+        's2s_quant': 'Q8_0',
+      },
+      {
+        'id': 's2s-lfm3-audio-2b-q4_k_m',
+        'name': 'LFM3-Audio-2B Q4_K_M (recommandé)',
+        'download_url': 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/main/LFM3-Audio-2B-Q4_K_M.gguf',
+        'mmproj_url': 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/main/mmproj-LFM3-Audio-2B-Q4_K_M.gguf',
+        'size_mb': 1049,
+        'extension': 'gguf',
+        's2s_repo': 'LiquidAI/LFM3-Audio-2B-GGUF',
+        's2s_quant': 'Q4_K_M',
+      },
+      {
+        'id': 's2s-lfm3-audio-2b-q8_0',
+        'name': 'LFM3-Audio-2B Q8_0',
+        'download_url': 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/main/LFM3-Audio-2B-Q8_0.gguf',
+        'mmproj_url': 'https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/main/mmproj-LFM3-Audio-2B-Q8_0.gguf',
+        'size_mb': 1761,
+        'extension': 'gguf',
+        's2s_repo': 'LiquidAI/LFM3-Audio-2B-GGUF',
+        's2s_quant': 'Q8_0',
+      },
+    ];
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed && _voiceMode) {
@@ -2083,6 +2159,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleDuplexVoiceMode() async {
+    AppLogger.info(
+      '[Voice] Toggle: voiceMode=$_voiceMode, starting=$_voiceModeStarting',
+    );
     if (_voiceModeStarting) {
       await _stopDuplexVoiceMode();
       return;
@@ -2200,17 +2279,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _stopDuplexVoiceMode() async {
+    AppLogger.info('[Voice] Stopping voice mode (wasS2S=$_activeS2SMode)');
     ++_voiceModeRequest;
     final wasS2S = _activeS2SMode;
     if (mounted) setState(() => _voiceMode = false);
     _duplexTranscripts.clear();
-    if (_isGenerating) _stopGeneration();
-    if (wasS2S) {
-      await _s2sVoice.stop();
-    } else {
-      await _duplexVoice.stop();
+    AppLogger.info('[Voice] clearing transcripts done, stopping generation check');
+    try {
+      if (_isGenerating) {
+        AppLogger.info('[Voice] stopping generation');
+        _stopGeneration();
+      }
+      if (wasS2S) {
+        AppLogger.info('[Voice] calling s2s stop');
+        await _s2sVoice.stop();
+      } else {
+        AppLogger.info('[Voice] calling duplex stop');
+        await _duplexVoice.stop();
+      }
+    } catch (e) {
+      AppLogger.error('[Voice] Stop failed: $e');
     }
     _activeS2SMode = false;
+    AppLogger.info('[Voice] Voice mode stopped');
   }
 
   void _appendS2SUserTurn() {
@@ -3993,11 +4084,147 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         loadedS2SModel: _s2sVoice.loadedModel,
         onPrepareAsrModel: _prepareDuplexAsrModel,
         onPrepareS2SModel: _prepareS2SModel,
+        listS2SModels: _listS2SModels,
+        onDeleteS2SModel: _deleteS2SModel,
+        listAsrEngines: _listAsrEngines,
+        onDeleteAsrEngine: _deleteAsrEngine,
       ),
     ).then((_) {
       _reloadCloudProviders();
       _refreshToolsAvailability();
     });
+  }
+
+  /// Liste les modèles S2S téléchargés (fichiers `s2s-*.gguf` du dossier voice).
+  List<Map<String, dynamic>> _listS2SModels() {
+    try {
+      final dir = Directory(
+        '$_modelsDir${Platform.pathSeparator}voice',
+      );
+      if (!dir.existsSync()) return const [];
+      final catalog = _voiceModelsCatalog();
+      final result = <Map<String, dynamic>>[];
+      for (final file in dir.listSync().whereType<File>()) {
+        final name = file.path.split(Platform.pathSeparator).last;
+        final lower = name.toLowerCase();
+        if (lower.startsWith('mmproj-')) continue;
+        if (!lower.startsWith('s2s-') || !lower.endsWith('.gguf')) {
+          continue;
+        }
+        final id = name.substring(0, name.length - '.gguf'.length);
+        final info = catalog.firstWhere(
+          (m) => m['id'] == id,
+          orElse: () => <String, dynamic>{},
+        );
+        int size = 0;
+        try {
+          size = file.lengthSync();
+        } catch (_) {}
+        result.add({
+          'id': id,
+          'name': info['name']?.toString() ?? id,
+          'path': file.path,
+          'size': size,
+          's2s_repo': info['s2s_repo']?.toString() ?? '',
+          's2s_quant': info['s2s_quant']?.toString() ?? '',
+        });
+      }
+      return result;
+    } catch (e) {
+      AppLogger.error('list S2S models failed: $e');
+      return const [];
+    }
+  }
+
+  /// Supprime un fichier de modèle S2S téléchargé (et son mmproj associé).
+  Future<void> _deleteS2SModel(String path) async {
+    try {
+      final file = File(path);
+      if (await file.exists()) {
+        await file.delete();
+        AppLogger.info('Deleted S2S model: $path');
+        _showBanner('Modèle S2S supprimé');
+      }
+      // Supprime aussi le mmproj correspondant (mmproj-<id>.gguf)
+      final name = path.split(Platform.pathSeparator).last;
+      if (name.endsWith('.gguf')) {
+        final id = name.substring(0, name.length - '.gguf'.length);
+        final mmproj = File(
+          '${file.parent.path}${Platform.pathSeparator}mmproj-$id.gguf',
+        );
+        if (await mmproj.exists()) {
+          await mmproj.delete();
+          AppLogger.info('Deleted S2S mmproj: ${mmproj.path}');
+        }
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      AppLogger.error('delete S2S model failed: $e');
+      _showBanner('Échec de suppression: $e');
+    }
+  }
+
+  /// Liste les moteurs de reconnaissance vocale téléchargés
+  /// (Whisper `ggml-*.bin` et Fluid Speech Pro `fluid-speech-pro-*.gguf`).
+  List<Map<String, dynamic>> _listAsrEngines() {
+    try {
+      final dir = Directory('$_modelsDir${Platform.pathSeparator}voice');
+      if (!dir.existsSync()) return const [];
+      final catalog = _voiceModelsCatalog();
+      final result = <Map<String, dynamic>>[];
+      for (final file in dir.listSync().whereType<File>()) {
+        final name = file.path.split(Platform.pathSeparator).last;
+        final lower = name.toLowerCase();
+        String id;
+        String type;
+        if (lower.startsWith('ggml-') && lower.endsWith('.bin')) {
+          id = name.substring('ggml-'.length, name.length - '.bin'.length);
+          type = 'whisper';
+        } else if (lower.startsWith('fluid-speech-pro') &&
+            lower.endsWith('.gguf')) {
+          id = name.substring(0, name.length - '.gguf'.length);
+          type = 'fluidSpeech';
+        } else {
+          continue;
+        }
+        final catalogId = type == 'whisper' ? 'whisper-$id' : id;
+        final info = catalog.firstWhere(
+          (m) => m['id'] == catalogId,
+          orElse: () => <String, dynamic>{},
+        );
+        int size = 0;
+        try {
+          size = file.lengthSync();
+        } catch (_) {}
+        result.add({
+          'id': id,
+          'type': type,
+          'name': info['name']?.toString() ?? id,
+          'path': file.path,
+          'size': size,
+        });
+      }
+      return result;
+    } catch (e) {
+      AppLogger.error('list ASR engines failed: $e');
+      return const [];
+    }
+  }
+
+  /// Supprime un fichier de moteur de reconnaissance vocale téléchargé.
+  Future<void> _deleteAsrEngine(String path) async {
+    try {
+      final file = File(path);
+      if (await file.exists()) {
+        await file.delete();
+        AppLogger.info('Deleted ASR engine: $path');
+        _showBanner('Moteur de reconnaissance supprimé');
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      AppLogger.error('delete ASR engine failed: $e');
+      _showBanner('Échec de suppression: $e');
+    }
   }
 
   List<String> _installedLocalVoiceModels() {
@@ -4034,6 +4261,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted) return;
     await _s2sVoice.releaseModel();
     setState(() => _whisperModelProgress = 0);
+
+    final voiceCatalogId = engine == 'fluidSpeech'
+        ? 'fluid-speech-pro-q8_0'
+        : 'whisper-$modelId';
+
+    final voiceModels = _voiceModelsCatalog();
+    final modelInfo = voiceModels.firstWhere(
+      (m) => m['id'] == voiceCatalogId,
+      orElse: () => <String, dynamic>{},
+    );
+
+    if (modelInfo.isEmpty) {
+      final err = 'Voice model not found in catalog: $voiceCatalogId';
+      AppLogger.error(err);
+      throw StateError(err);
+    }
+
+    final filePath = await _ensureVoiceModelFile(modelInfo, onProgress);
+    final modelDir = '$_modelsDir${Platform.pathSeparator}voice';
+    _duplexVoice.setCustomModelDirectory(modelDir);
+    if (engine == 'fluidSpeech') {
+      _duplexVoice.setFluidSpeechModelPath(filePath);
+    } else {
+      _duplexVoice.setWhisperModelPath(filePath);
+    }
+
     try {
       await _duplexVoice.prepareModel(
         engine,
@@ -4044,6 +4297,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           onProgress(progress);
         },
       );
+      AppLogger.info('Voice model prepared successfully: $voiceCatalogId');
     } catch (e) {
       AppLogger.error('prepare local ASR model failed: $e');
       rethrow;
@@ -4062,6 +4316,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted) return;
     await _duplexVoice.releaseModels();
     setState(() => _whisperModelProgress = 0);
+
+    final key = '$repo:$quantization';
+    final voiceModels = _voiceModelsCatalog();
+    final modelInfo = voiceModels.firstWhere(
+      (m) => m['s2s_repo'] == repo && m['s2s_quant'] == quantization,
+      orElse: () => <String, dynamic>{},
+    );
+
+    String? modelPath;
+    String? mmprojPath;
+    if (modelInfo.isNotEmpty && modelInfo['mmproj_url'] != null) {
+      // Téléchargement via DownloadManager (modèle + mmproj), skip si présent
+      AppLogger.info('Preparing S2S model (catalog): $key');
+      (modelPath, mmprojPath) = await _ensureS2SModelFiles(modelInfo, onProgress);
+      _s2sVoice.setCustomModelPath(modelPath);
+    } else {
+      // Modèle personnalisé hors catalogue : téléchargement direct par llama-server
+      AppLogger.info('S2S model not in catalog, using HuggingFace: $key');
+      _s2sVoice.setCustomModelPath(null);
+    }
+
     try {
       await _s2sVoice.prepareModel(
         repo: repo,
@@ -4071,7 +4346,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           setState(() => _whisperModelProgress = progress);
           onProgress(progress);
         },
+        localModelPath: modelPath,
+        mmprojPath: mmprojPath,
       );
+      AppLogger.info('S2S model prepared successfully: $key');
     } catch (e) {
       AppLogger.error('prepare S2S model failed: $e');
       rethrow;
@@ -4079,6 +4357,105 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _whisperModelProgress = 0;
       if (mounted) setState(() {});
     }
+  }
+
+  /// Télécharge le modèle S2S et son mmproj via DownloadManager (skip si présents)
+  /// et retourne (chemin_modèle, chemin_mmproj).
+  Future<(String, String)> _ensureS2SModelFiles(
+    Map<String, dynamic> modelInfo,
+    ValueChanged<double> onProgress,
+  ) async {
+    final id = modelInfo['id']?.toString() ?? '';
+    final name = modelInfo['name']?.toString() ?? id;
+    final modelUrl = modelInfo['download_url']?.toString() ?? '';
+    final mmprojUrl = modelInfo['mmproj_url']?.toString() ?? '';
+    final dir = '$_modelsDir${Platform.pathSeparator}voice';
+    final modelFile = File('$dir${Platform.pathSeparator}$id.gguf');
+    final mmprojId = 'mmproj-$id';
+    final mmprojFile = File('$dir${Platform.pathSeparator}$mmprojId.gguf');
+
+    if (!await modelFile.exists()) {
+      AppLogger.info('Downloading S2S model: $id');
+      _downloads.start(
+        id,
+        name,
+        context: context,
+        modelsDir: _modelsDir,
+        models: [
+          {'id': id, 'download_url': modelUrl},
+        ],
+        subdir: 'voice',
+        fileName: id,
+        extension: 'gguf',
+      );
+      final p = await _downloads.waitForDownload(id);
+      if (p == null) throw StateError('S2S model download failed: $id');
+    }
+    onProgress(0.5);
+
+    if (!await mmprojFile.exists() && mmprojUrl.isNotEmpty) {
+      AppLogger.info('Downloading S2S mmproj: $mmprojId');
+      _downloads.start(
+        mmprojId,
+        '$name (mmproj)',
+        context: context,
+        modelsDir: _modelsDir,
+        models: [
+          {'id': mmprojId, 'download_url': mmprojUrl},
+        ],
+        subdir: 'voice',
+        fileName: mmprojId,
+        extension: 'gguf',
+        hidden: true,
+      );
+      final p = await _downloads.waitForDownload(mmprojId);
+      if (p == null) throw StateError('S2S mmproj download failed: $mmprojId');
+    }
+    onProgress(1);
+    return (modelFile.path, mmprojFile.path);
+  }
+
+  /// Garantit la présence du fichier de modèle vocal (télécharge via le
+  /// DownloadManager uniquement si absent) et retourne son chemin local.
+  Future<String> _ensureVoiceModelFile(
+    Map<String, dynamic> modelInfo,
+    ValueChanged<double> onProgress,
+  ) async {
+    final id = modelInfo['id']?.toString() ?? '';
+    final name = modelInfo['name']?.toString() ?? id;
+    final extension = modelInfo['extension']?.toString() ?? 'gguf';
+    final fileName = modelInfo['fileName']?.toString();
+    final subdir = 'voice';
+    final safeName = fileName ?? id.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final dir = '$_modelsDir${Platform.pathSeparator}$subdir';
+    final file = File('$dir${Platform.pathSeparator}$safeName.$extension');
+
+    if (await file.exists()) {
+      AppLogger.info('Voice model already present, skipping download: ${file.path}');
+      onProgress(1);
+      return file.path;
+    }
+
+    AppLogger.info('Downloading voice model: $id -> ${file.path}');
+    _downloads.start(
+      id,
+      name,
+      context: context,
+      modelsDir: _modelsDir,
+      models: _voiceModelsCatalog(),
+      subdir: subdir,
+      fileName: fileName,
+      extension: extension,
+    );
+
+    final path = await _downloads.waitForDownload(id);
+    if (path == null) {
+      final err = 'Voice model download cancelled or failed: $id';
+      AppLogger.error(err);
+      throw StateError(err);
+    }
+    AppLogger.info('Voice model downloaded to: $path');
+    return path;
   }
 
   // ---- Android / Desktop platform check ----
