@@ -22,6 +22,8 @@ fn main() {
         license: "Llama-3.2".into(),
         source: "local".into(),
         path: Some(model_path.into()),
+        download_url: None,
+        mmproj_url: None,
     };
 
     let mut mgr = EngineManager::new();

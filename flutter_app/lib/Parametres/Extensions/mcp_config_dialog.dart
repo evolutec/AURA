@@ -11,7 +11,7 @@ Future<ExtensionItem?> askMcpConfig(
   final cmdCtrl = TextEditingController(text: item.config['command'] ?? '');
   final urlCtrl = TextEditingController(text: item.config['url'] ?? '');
   final tokenCtrl = TextEditingController(text: item.config['token'] ?? '');
-  return showDialog<ExtensionItem>(
+  final configured = await showDialog<ExtensionItem>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Text('Configurer ${item.name}'),
@@ -76,4 +76,37 @@ Future<ExtensionItem?> askMcpConfig(
       ],
     ),
   );
+  if (configured == null) return null;
+  cmdCtrl.dispose();
+  urlCtrl.dispose();
+  tokenCtrl.dispose();
+
+  // Approbation explicite avant d'autoriser un serveur MCP local (stdio).
+  final command = configured.config['command']?.trim() ?? '';
+  if (command.isNotEmpty) {
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Autoriser ${configured.name} ?'),
+        content: Text(
+          'Ce serveur MCP local sera lancé avec la commande :\n\n'
+          '$command\n\n'
+          'Il s\'exécutera avec vos droits utilisateur et pourra exposer des '
+          'outils. N\'installez que des serveurs de confiance.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Refuser'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Autoriser'),
+          ),
+        ],
+      ),
+    );
+    if (approved != true) return null;
+  }
+  return configured;
 }

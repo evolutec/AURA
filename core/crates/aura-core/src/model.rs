@@ -114,6 +114,23 @@ impl ModelRegistry {
             format!("https://huggingface.co/{repo}/resolve/main/{file}?download=true")
         };
         Self::new(vec![
+            // ---- Mock (tests / smoke, aucun fichier requis) ----
+            ModelDescriptor {
+                id: "aura-mock-1b".into(),
+                name: "AURA Mock 1B (test)".into(),
+                family: "mock".into(),
+                kind: EngineKind::Mock,
+                modalities: vec![Modality::Text],
+                params_b: 1.0,
+                quant: "MOCK".into(),
+                size_mb: 1,
+                ram_required_mb: 1,
+                license: "MIT".into(),
+                source: "builtin".into(),
+                path: None,
+                download_url: None,
+                mmproj_url: None,
+            },
             // ---- Tiny (< 2 GB RAM) ----
             gguf("qwen2.5-0.5b-q4", "Qwen2.5 0.5B Instruct (Q4_K_M)", "qwen", 0.5, 398, 900, "Apache-2.0",
                 hf("Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q4_k_m.gguf")),

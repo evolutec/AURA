@@ -5,9 +5,11 @@ import '../Parametres/settings_colors.dart';
 import 'cloud_provider.dart';
 import 'cloud_provider_config_dialog.dart';
 import 'cloud_provider_store.dart';
+import 'cloud_presets.dart';
 
-/// Page « Fournisseurs cloud » : liste, ajout, configuration et suppression
-/// des fournisseurs (inspiré de RikkaHub `ProviderSetting`).
+/// Page « Fournisseurs cloud » : presets des principaux fournisseurs (il suffit
+/// de saisir la clé API), fournisseurs configurés et ajout personnalisé.
+/// Inspiré de RikkaHub `ProviderSetting`.
 class CloudPage extends StatefulWidget {
   const CloudPage({super.key});
 
@@ -37,6 +39,18 @@ class _CloudPageState extends State<CloudPage> {
 
   Future<void> _persist() => _store.save(_providers);
 
+  void _upsert(CloudProvider provider) {
+    setState(() {
+      final index = _providers.indexWhere((p) => p.id == provider.id);
+      if (index >= 0) {
+        _providers[index] = provider;
+      } else {
+        _providers.add(provider);
+      }
+    });
+    _persist();
+  }
+
   void _showAddProviderModal() {
     final colors = SettingsColors.of(context);
     if (colors == null) return;
@@ -46,10 +60,30 @@ class _CloudPageState extends State<CloudPage> {
       builder: (_) => CloudProviderConfigDialog(
         colors: colors,
         l10n: l10n,
-        onSave: (provider) {
-          setState(() => _providers.add(provider));
-          _persist();
-        },
+        onSave: _upsert,
+      ),
+    );
+  }
+
+  void _showPresetModal(CloudPreset preset) {
+    final colors = SettingsColors.of(context);
+    if (colors == null) return;
+    final l10n = AppLocalizations.of(context);
+    CloudProvider? existing;
+    for (final p in _providers) {
+      if (p.id == 'preset_${preset.id}') {
+        existing = p;
+        break;
+      }
+    }
+    showDialog(
+      context: context,
+      builder: (_) => CloudProviderConfigDialog(
+        colors: colors,
+        l10n: l10n,
+        preset: preset,
+        initial: existing,
+        onSave: _upsert,
       ),
     );
   }
@@ -64,17 +98,7 @@ class _CloudPageState extends State<CloudPage> {
         colors: colors,
         l10n: l10n,
         initial: provider,
-        onSave: (updated) {
-          setState(() {
-            final index = _providers.indexWhere((p) => p.id == updated.id);
-            if (index >= 0) {
-              _providers[index] = updated;
-            } else {
-              _providers.add(updated);
-            }
-          });
-          _persist();
-        },
+        onSave: _upsert,
       ),
     );
   }
@@ -93,6 +117,9 @@ class _CloudPageState extends State<CloudPage> {
     });
     _persist();
   }
+
+  bool _isPresetConfigured(CloudPreset preset) =>
+      _providers.any((p) => p.id == 'preset_${preset.id}');
 
   @override
   Widget build(BuildContext context) {
@@ -114,59 +141,165 @@ class _CloudPageState extends State<CloudPage> {
             32,
           ),
           children: [
-              Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: colors.accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Icon(Icons.cloud_rounded, color: colors.accent),
+            Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: colors.accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l10n.cloudProviders,
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
-                            color: colors.text,
-                          ),
+                  child: Icon(Icons.cloud_rounded, color: colors.accent),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.cloudProviders,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          color: colors.text,
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '${_providers.length} ${l10n.cloudProviders}',
-                          style: TextStyle(color: colors.muted, fontSize: 13),
-                        ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${_providers.length} ${l10n.cloudProviders}',
+                        style: TextStyle(color: colors.muted, fontSize: 13),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    onPressed: _showAddProviderModal,
-                    icon: const Icon(Icons.add),
-                    label: Text(l10n.addProvider),
-                  ),
-                ],
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _showAddProviderModal,
+                  icon: const Icon(Icons.add),
+                  label: Text(l10n.addProvider),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Text(
+              'Fournisseurs suggérés',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: colors.text,
               ),
-              const SizedBox(height: 24),
-              _ProviderList(
-                providers: _providers,
-                colors: colors,
-                l10n: l10n,
-                onConfigure: _showConfigProviderModal,
-                onToggle: _toggleProvider,
-                onDelete: _deleteProvider,
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: CloudPreset.presets
+                  .map((preset) => _PresetCard(
+                        preset: preset,
+                        colors: colors,
+                        configured: _isPresetConfigured(preset),
+                        onTap: () => _showPresetModal(preset),
+                      ))
+                  .toList(),
+            ),
+            const SizedBox(height: 28),
+            Text(
+              'Fournisseurs configurés',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: colors.text,
               ),
-              const SizedBox(height: 24),
+            ),
+            const SizedBox(height: 12),
+            _ProviderList(
+              providers: _providers,
+              colors: colors,
+              l10n: l10n,
+              onConfigure: _showConfigProviderModal,
+              onToggle: _toggleProvider,
+              onDelete: _deleteProvider,
+            ),
+            const SizedBox(height: 24),
           ],
         );
       },
+    );
+  }
+}
+
+class _PresetCard extends StatelessWidget {
+  final CloudPreset preset;
+  final SettingsColors colors;
+  final bool configured;
+  final VoidCallback onTap;
+
+  const _PresetCard({
+    required this.preset,
+    required this.colors,
+    required this.configured,
+    required this.onTap,
+  });
+
+  IconData get _icon => switch (preset.icon) {
+        'chat' => Icons.chat_bubble_outline,
+        'star' => Icons.star_outline,
+        'router' => Icons.account_tree_outlined,
+        'memory' => Icons.memory,
+        'bolt' => Icons.bolt,
+        _ => Icons.cloud_outlined,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: colors.panel2,
+      elevation: 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.border),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(_icon, color: colors.accent, size: 22),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    preset.name,
+                    style: TextStyle(
+                      color: colors.text,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    configured ? 'Configuré' : 'Clé API requise',
+                    style: TextStyle(
+                      color: configured ? colors.accent : colors.muted,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                configured ? Icons.check_circle : Icons.chevron_right,
+                color: configured ? colors.accent : colors.muted,
+                size: 18,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -193,7 +326,7 @@ class _ProviderList extends StatelessWidget {
     if (providers.isEmpty) {
       return Container(
         width: double.infinity,
-        padding: const EdgeInsets.all(32),
+        padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
           color: colors.panel2,
           borderRadius: BorderRadius.circular(20),
@@ -201,12 +334,12 @@ class _ProviderList extends StatelessWidget {
         ),
         child: Column(
           children: [
-            Icon(Icons.cloud_off, color: colors.muted, size: 40),
-            const SizedBox(height: 12),
+            Icon(Icons.cloud_off, color: colors.muted, size: 36),
+            const SizedBox(height: 10),
             Text(
-              l10n.noModelsInstalled,
+              'Aucun fournisseur configuré. Choisissez un fournisseur suggéré ci-dessus.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: colors.muted, fontSize: 14),
+              style: TextStyle(color: colors.muted, fontSize: 13),
             ),
           ],
         ),
@@ -217,13 +350,13 @@ class _ProviderList extends StatelessWidget {
       runSpacing: 12,
       children: providers
           .map((p) => _ProviderCard(
-            provider: p,
-            colors: colors,
-            l10n: l10n,
-            onConfigure: onConfigure,
-            onToggle: onToggle,
-            onDelete: onDelete,
-          ))
+                provider: p,
+                colors: colors,
+                l10n: l10n,
+                onConfigure: onConfigure,
+                onToggle: onToggle,
+                onDelete: onDelete,
+              ))
           .toList(),
     );
   }

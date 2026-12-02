@@ -7,6 +7,9 @@ import '../Parametres/Extensions/extension_item.dart';
 import '../Parametres/Extensions/extension_store.dart';
 import '../chat/browser_registry.dart';
 import '../mcp/mcp_client.dart';
+import '../logger.dart';
+import '../skills/skill_manifest.dart';
+import 'preview_assets.dart';
 
 /// Résultat d'exécution d'un outil.
 class ToolResult {
@@ -20,6 +23,44 @@ class ToolResult {
 class ToolRunner {
   /// Répertoire courant persistant par session de terminal (réutilisable).
   static final Map<String, String> _sessionCwd = {};
+
+  /// Annulation globale : une fois demandée, aucun nouvel outil ni processus
+  /// ne doit démarrer jusqu'à réinitialisation (nouveau tour).
+  static bool _cancelled = false;
+
+  static bool get isCancelled => _cancelled;
+
+  /// Réinitialise l'état d'annulation (à appeler au début d'un nouveau tour).
+  static void resetCancel() => _cancelled = false;
+
+  /// Demande l'annulation et arrête les processus d'outils connus.
+  static void cancelAll() {
+    _cancelled = true;
+    _pwKill();
+    _killAllProcesses();
+  }
+
+  /// Processes actifs lancés par le runner (pour annulation).
+  static final Set<Process> _activeProcs = <Process>{};
+
+  /// Manifestes de skills (provenance/version/permissions) consultés par le prompt.
+  static final Map<String, SkillManifest> _skillManifests = {};
+
+  static void registerSkillManifest(SkillManifest m) =>
+      _skillManifests[m.id] = m;
+
+  static void _track(Process p) => _activeProcs.add(p);
+
+  static void _untrack(Process p) => _activeProcs.remove(p);
+
+  static void _killAllProcesses() {
+    for (final p in List<Process>.of(_activeProcs)) {
+      try {
+        p.kill();
+      } catch (_) {}
+    }
+    _activeProcs.clear();
+  }
 
   /// Réinitialise les sessions persistantes (nouveau chat).
   static void resetSessions() => _sessionCwd.clear();
@@ -109,7 +150,9 @@ class ToolRunner {
     if (skills.isNotEmpty) {
       b.writeln('\nSkills disponibles (connaissances/instructions) :');
       for (final s in skills) {
-        b.writeln('- ${s.name} : ${s.description}');
+        final manifest = _skillManifests[s.id];
+        final prov = manifest != null ? ' [${manifest.provenanceLabel()}]' : '';
+        b.writeln('- ${s.name} (${s.id})$prov : ${s.description}');
         final md = s.config['skill_md'];
         if (md != null && md.isNotEmpty) {
           b.writeln('  Instructions: ${md.length > 800 ? md.substring(0, 800) + '…' : md}');
@@ -138,8 +181,117 @@ class ToolRunner {
     return (serverId: rest.substring(0, sep), tool: rest.substring(sep + 2));
   }
 
-  /// Détecte un appel d'outil dans la sortie du modèle.
-  static ({String name, Map<String, String> args})? extractToolCall(
+  /// Valide les arguments d'un outil contre un schéma minimal (requis + types).
+  ///
+  /// Retourne un message d'erreur explicite en cas d'argument manquant ou mal
+  /// typé, sinon `null`. L'erreur remonte au modèle via l'historique.
+  static String? validateToolArgs(String name, Map<String, dynamic> args) {
+    final schemas = <String, Map<String, dynamic>>{
+      'tool_web_search': {
+        'required': ['query'],
+        'types': {'query': 'string'},
+      },
+      'tool_terminal': {
+        'required': ['command'],
+        'types': {'command': 'string'},
+      },
+      'tool_sandbox_exec': {
+        'required': ['code', 'runtime'],
+        'types': {'code': 'string', 'runtime': 'string', 'timeout_s': 'int'},
+      },
+      'tool_adb_wifi': {
+        'required': ['host', 'port'],
+        'types': {'host': 'string', 'port': 'int'},
+      },
+      'tool_clipboard': {
+        'required': ['action'],
+        'types': {'action': 'string', 'text': 'string'},
+      },
+      'tool_process': {
+        'required': ['action'],
+        'types': {'action': 'string', 'filter': 'string', 'pid': 'int'},
+      },
+      'tool_fs_list': {
+        'required': ['path'],
+        'types': {'path': 'string', 'ext': 'string'},
+      },
+      'tool_browser': {
+        'required': ['url'],
+        'types': {'url': 'string'},
+      },
+      'tool_browser_preview': {
+        'required': ['code', 'runtime'],
+        'types': {'code': 'string', 'runtime': 'string', 'title': 'string'},
+      },
+      'tool_browser_playwright': {
+        'required': ['action'],
+        'types': {
+          'action': 'string',
+          'url': 'string',
+          'selector': 'string',
+          'file': 'string',
+        },
+      },
+      'tool_file_read': {
+        'required': ['path'],
+        'types': {'path': 'string'},
+      },
+      'tool_file_writer': {
+        'required': ['path', 'content'],
+        'types': {'path': 'string', 'content': 'string'},
+      },
+      'tool_git': {
+        'required': ['args'],
+        'types': {'args': 'string'},
+      },
+      'tool_docker': {
+        'required': ['args'],
+        'types': {'args': 'string'},
+      },
+      'tool_sql_query': {
+        'required': ['database', 'query'],
+        'types': {'database': 'string', 'query': 'string'},
+      },
+    };
+    final schema = schemas[name];
+    if (schema == null) return null;
+    final required = (schema['required'] as List).cast<String>();
+    for (final r in required) {
+      final v = args[r];
+      if (v == null) {
+        return 'Argument obligatoire manquant: $r';
+      }
+      if (v is String && v.trim().isEmpty) {
+        return 'Argument obligatoire manquant: $r';
+      }
+    }
+    final types = (schema['types'] as Map<String, dynamic>);
+    for (final e in args.entries) {
+      final expected = types[e.key] as String?;
+      if (expected == null) continue;
+      final v = e.value;
+      if (expected == 'string') {
+        if (v is! String) {
+          return 'Argument invalide: ${e.key} doit être une chaîne';
+        }
+      } else if (expected == 'int') {
+        if (v is! int) {
+          return 'Argument invalide: ${e.key} doit être un entier';
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Détecte un appel d'outil dans la sortie du modèle et valide sa structure.
+  ///
+  /// Retourne `null` si aucun motif d'appel n'est présent. Retourne un nom vide
+  /// (`name == ''`) si un motif existe mais que le JSON est invalide (le motif
+  /// est alors journalisé comme erreur pour être renvoyé au modèle).
+  ///
+  /// Les types JSON sont préservés (listes, objets, nombres, booléens) :
+  /// `args` contient une `Map<String, dynamic>` au lieu de `Map<String, String>`.
+  static ({String name, Map<String, dynamic> args})? extractToolCallWithTypes(
     String text,
   ) {
     final patterns = [
@@ -150,19 +302,45 @@ class ToolRunner {
       final m = re.firstMatch(text);
       if (m == null) continue;
       try {
-        final j = jsonDecode(m.group(1)!) as Map<String, dynamic>;
-        final name = j['name']?.toString();
-        if (name == null || name.isEmpty) continue;
-        final args = (j['args'] as Map?)?.map(
-              (k, v) => MapEntry(k.toString(), v?.toString() ?? ''),
-            ) ??
-            <String, String>{};
+        final decoded = jsonDecode(m.group(1)!);
+        if (decoded is! Map) {
+          AppLogger.error('Appel d\'outil invalide: JSON racine non-objet');
+          return (name: '', args: const <String, dynamic>{});
+        }
+        final j = decoded.cast<String, dynamic>();
+        final name = j['name']?.toString().trim() ?? '';
+        if (name.isEmpty) {
+          AppLogger.error('Appel d\'outil invalide: champ "name" manquant');
+          return (name: '', args: const <String, dynamic>{});
+        }
+        final rawArgs = j['args'];
+        Map<String, dynamic> args;
+        if (rawArgs != null && rawArgs is! Map) {
+          AppLogger.error('Appel d\'outil $name invalide: "args" non-objet');
+          return (name: name, args: <String, dynamic>{});
+        } else if (rawArgs != null) {
+          args = rawArgs as Map<String, dynamic>;
+        } else {
+          args = {};
+        }
         return (name: name, args: args);
       } catch (_) {
-        continue;
+        AppLogger.error('Appel d\'outil invalide: JSON non parsable');
+        return (name: '', args: const <String, dynamic>{});
       }
     }
     return null;
+  }
+
+  /// Compatibilité historique : convertit les args typés en chaînes.
+  static ({String name, Map<String, String> args})? extractToolCall(
+    String text,
+  ) {
+    final typed = extractToolCallWithTypes(text);
+    if (typed == null) return null;
+    final args = <String, String>{};
+    typed.args.forEach((k, v) => args[k] = v?.toString() ?? '');
+    return (name: typed.name, args: args);
   }
 
   /// Récupère la requête de recherche en acceptant plusieurs clés/valeurs
@@ -214,6 +392,9 @@ class ToolRunner {
           args['code'] ?? '',
           runtime: args['runtime'] ?? 'python',
           timeoutS: int.tryParse(args['timeout_s'] ?? '') ?? 30,
+          network: args['network'] == 'true',
+          maxMemMb: int.tryParse(args['max_memory_mb'] ?? '') ?? 0,
+          maxCpuS: int.tryParse(args['max_cpu_s'] ?? '') ?? 0,
         );
       case 'tool_bash':
       case 'tool_terminal':
@@ -364,6 +545,9 @@ class ToolRunner {
     String code, {
     required String runtime,
     required int timeoutS,
+    bool network = false,
+    int maxMemMb = 0,
+    int maxCpuS = 0,
   }) async {
     if (code.trim().isEmpty) return const ToolResult(false, 'Code vide');
     final lang = runtime.toLowerCase().trim();
@@ -387,38 +571,28 @@ class ToolRunner {
       return ToolResult(true, 'Preview prêt: $lang\\nURL: $url');
     }
 
+    // Exécution isolée via worker séparé (processus distinct du Flutter).
+    if (lang == 'python' ||
+        lang == 'py' ||
+        lang == 'javascript' ||
+        lang == 'js' ||
+        lang == 'node' ||
+        lang == 'nodejs' ||
+        lang == 'bun') {
+      return _sandboxExecWorker(code,
+          runtime: lang,
+          timeoutS: timeoutS,
+          network: network,
+          maxMemMb: maxMemMb,
+          maxCpuS: maxCpuS,
+        );
+    }
+
+    // Rust / TypeScript : compilation locale (hors scope worker isolé).
     String ext;
     List<List<String>> candidates;
     String missing;
     switch (lang) {
-      case 'python':
-      case 'py':
-        ext = 'py';
-        candidates = [
-          ['py', '-3', 'PLACEHOLDER'],
-          ['python', 'PLACEHOLDER'],
-          ['python3', 'PLACEHOLDER'],
-        ];
-        missing = 'Python (py/python)';
-        break;
-      case 'javascript':
-      case 'js':
-      case 'node':
-      case 'nodejs':
-        ext = 'js';
-        candidates = [
-          ['node', 'PLACEHOLDER'],
-        ];
-        missing = 'Node.js (node)';
-        break;
-      case 'bun':
-        ext = 'js';
-        candidates = [
-          ['bun', 'run', 'PLACEHOLDER'],
-          ['node', 'PLACEHOLDER'],
-        ];
-        missing = 'Bun (bun) ou Node.js (node)';
-        break;
       case 'typescript':
       case 'ts':
         ext = 'ts';
@@ -461,11 +635,13 @@ class ToolRunner {
         }
         final proc = await Process.start(binPath, [], runInShell: true)
             .timeout(const Duration(seconds: 5));
+        _track(proc);
         final out = StringBuffer();
         final err = StringBuffer();
         proc.stdout.transform(utf8.decoder).listen(out.write);
         proc.stderr.transform(utf8.decoder).listen(err.write);
         final codeExit = await proc.exitCode.timeout(Duration(seconds: timeoutS));
+        _untrack(proc);
         final text = out.toString().trim();
         final e = err.toString().trim();
         try {
@@ -499,11 +675,13 @@ class ToolRunner {
         final jsPath = '$outDir${Platform.pathSeparator}$base.js';
         final proc = await Process.start('node', [jsPath], runInShell: true)
             .timeout(const Duration(seconds: 5));
+        _track(proc);
         final out = StringBuffer();
         final err = StringBuffer();
         proc.stdout.transform(utf8.decoder).listen(out.write);
         proc.stderr.transform(utf8.decoder).listen(err.write);
         final codeExit = await proc.exitCode.timeout(Duration(seconds: timeoutS));
+        _untrack(proc);
         final text = out.toString().trim();
         final e = err.toString().trim();
         try {
@@ -529,11 +707,13 @@ class ToolRunner {
           final cArgs = c.sublist(1);
           final proc = await Process.start(exe, cArgs, runInShell: true)
               .timeout(const Duration(seconds: 5));
+          _track(proc);
           final out = StringBuffer();
           final err = StringBuffer();
           proc.stdout.transform(utf8.decoder).listen(out.write);
           proc.stderr.transform(utf8.decoder).listen(err.write);
           final codeExit = await proc.exitCode.timeout(Duration(seconds: timeoutS));
+          _untrack(proc);
           final text = out.toString().trim();
           final e = err.toString().trim();
           try {
@@ -560,6 +740,166 @@ class ToolRunner {
         await file.delete();
       } catch (_) {}
       return ToolResult(false, 'Échec sandbox: $e');
+    }
+  }
+
+  /// Localise le worker sandbox isolé (sandbox_worker.dart).
+  static String _workerScriptPath() {
+    for (final start in [
+      Directory.current,
+      File(Platform.resolvedExecutable).parent,
+    ]) {
+      var directory = start.absolute;
+      for (var i = 0; i < 8; i++) {
+        final candidate = '${directory.path}${Platform.pathSeparator}'
+            'lib${Platform.pathSeparator}tools${Platform.pathSeparator}'
+            'sandbox_worker.dart';
+        if (File(candidate).existsSync()) return candidate;
+        final parent = directory.parent;
+        if (parent.path == directory.path) break;
+        directory = parent;
+      }
+    }
+    return 'lib/tools/sandbox_worker.dart';
+  }
+
+  /// Localise l'exécutable dart pour lancer le worker isolé.
+  static String _dartExecutable() {
+    final exe = Platform.isWindows ? 'dart.exe' : 'dart';
+    final candidates = <String>[];
+    final root = Platform.environment['FLUTTER_ROOT'];
+    if (root != null && root.isNotEmpty) {
+      candidates.add('$root${Platform.pathSeparator}bin${Platform.pathSeparator}'
+          'cache${Platform.pathSeparator}dart-sdk${Platform.pathSeparator}'
+          'bin${Platform.pathSeparator}$exe');
+    }
+    // Déduit depuis l'exécutable courant (flutter_tester / flutter run).
+    final resolved = File(Platform.resolvedExecutable);
+    var dir = resolved.parent;
+    for (var i = 0; i < 6; i++) {
+      candidates.add('${dir.path}${Platform.pathSeparator}dart-sdk${Platform.pathSeparator}'
+          'bin${Platform.pathSeparator}$exe');
+      candidates.add('${dir.path}${Platform.pathSeparator}cache${Platform.pathSeparator}'
+          'dart-sdk${Platform.pathSeparator}bin${Platform.pathSeparator}$exe');
+      final parent = dir.parent;
+      if (parent.path == dir.path) break;
+      dir = parent;
+    }
+    for (final c in candidates) {
+      if (File(c).existsSync()) return c;
+    }
+    return exe;
+  }
+
+  /// Environnement nettoyé pour le worker (aucune clé sensible transmise).
+  ///
+  /// Les variables autorisées conservent leur valeur ; toutes les autres sont
+  /// vidées pour annuler l'héritage (Dart fusionne l'env fourni avec le parent).
+  static Map<String, String> _cleanWorkerEnv() {
+    final env = <String, String>{};
+    if (Platform.isWindows) {
+      env['SystemRoot'] = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+      env['windir'] = Platform.environment['windir'] ?? r'C:\Windows';
+      env['TEMP'] = Platform.environment['TEMP'] ?? '';
+      env['TMP'] = Platform.environment['TMP'] ?? '';
+      env['PATH'] = Platform.environment['PATH'] ?? '';
+      env['PATHEXT'] = Platform.environment['PATHEXT'] ?? '.EXE';
+    } else {
+      env['PATH'] = Platform.environment['PATH'] ?? '/usr/bin:/bin';
+      env['HOME'] = Platform.environment['HOME'] ?? '/tmp';
+      env['TMPDIR'] = Platform.environment['TMPDIR'] ?? '/tmp';
+      env['LANG'] = 'C.UTF-8';
+    }
+    final allowed = env.keys.toSet();
+    for (final k in Platform.environment.keys) {
+      if (!allowed.contains(k)) env[k] = '';
+    }
+    return env;
+  }
+
+  /// Exécute du code dans un worker isolé (processus séparé, workspace
+  /// éphémère, env nettoyé, durée limitée, suppression contrôlée).
+  static Future<ToolResult> _sandboxExecWorker(
+    String code, {
+    required String runtime,
+    required int timeoutS,
+    bool network = false,
+    int maxMemMb = 0,
+    int maxCpuS = 0,
+  }) async {
+    final script = _workerScriptPath();
+    if (!File(script).existsSync()) {
+      return ToolResult(
+          false, 'Worker sandbox introuvable: $script');
+    }
+    final workdir = await Directory.systemTemp
+        .createTemp('aura_sbx_parent_')
+        .then((d) => d.path);
+    Process? proc;
+    try {
+      proc = await Process.start(
+        _dartExecutable(),
+        [script],
+        runInShell: false,
+        mode: ProcessStartMode.normal,
+        environment: _cleanWorkerEnv(),
+      );
+      _track(proc);
+      final out = StringBuffer();
+      final err = StringBuffer();
+      proc.stdout.transform(utf8.decoder).listen(out.write);
+      proc.stderr.transform(utf8.decoder).listen(err.write);
+      final payload = jsonEncode({
+        'code': code,
+        'runtime': runtime,
+        'timeout_s': timeoutS,
+        'workdir': workdir,
+        'network': network,
+        'max_output': 8000,
+        'max_memory_mb': maxMemMb,
+        'max_cpu_s': maxCpuS,
+      });
+      proc.stdin.writeln(payload);
+      await proc.stdin.close();
+      final codeExit = await proc.exitCode.timeout(
+        Duration(seconds: timeoutS + 10),
+        onTimeout: () {
+          try {
+            proc!.kill(ProcessSignal.sigkill);
+          } catch (_) {}
+          return -1;
+        },
+      );
+      _untrack(proc);
+      final raw = out.toString().trim();
+      Map<String, dynamic>? resp;
+      if (raw.isNotEmpty) {
+        try {
+          resp = jsonDecode(raw.split('\n').last) as Map<String, dynamic>;
+        } catch (_) {}
+      }
+      if (resp != null) {
+        final ok = resp['ok'] == true;
+        final output = resp['output']?.toString() ?? '';
+        return ToolResult(ok, output.isEmpty ? '(aucune sortie)' : output);
+      }
+      final e = err.toString().trim();
+      if (codeExit == 0) {
+        return ToolResult(true, raw.isEmpty ? '(aucune sortie)' : raw);
+      }
+      return ToolResult(
+          false, e.isNotEmpty ? e : 'exit $codeExit');
+    } catch (e) {
+      try {
+        proc?.kill(ProcessSignal.sigkill);
+      } catch (_) {}
+      return ToolResult(false, 'Échec worker sandbox: $e');
+    } finally {
+      if (proc != null) _untrack(proc);
+      try {
+        final d = Directory(workdir);
+        if (await d.exists()) await d.delete(recursive: true);
+      } catch (_) {}
     }
   }
 
@@ -1102,6 +1442,8 @@ class ToolRunner {
   static HttpServer? _previewServer;
   static int _previewPort = 0;
   static final Map<String, String> _previewPages = {};
+  static final Map<String, String> _previewProject = {};
+  static Directory? _previewAssetDir;
   static int _previewSeq = 0;
 
   static Future<void> _ensurePreviewServer() async {
@@ -1111,6 +1453,47 @@ class ToolRunner {
       _previewServer = server;
       _previewPort = server.port;
       server.listen((req) {
+        final path = req.uri.path;
+        // Dépendances locales (React/Babel) servies depuis l'origine isolée.
+        if (path.startsWith('/assets/')) {
+          final name = path.substring('/assets/'.length);
+          final dir = _previewAssetDir;
+          final f =
+              dir == null ? null : File('${dir.path}${Platform.pathSeparator}$name');
+          if (f == null || !f.existsSync()) {
+            req.response.statusCode = 404;
+            req.response.write('Asset introuvable');
+            req.response.close();
+            return;
+          }
+          req.response.headers.contentType =
+              ContentType('application', 'javascript', charset: 'utf-8');
+          req.response.headers.set('Cache-Control', 'no-store');
+          req.response.headers.set('X-Content-Type-Options', 'nosniff');
+          req.response.add(f.readAsBytesSync());
+          req.response.close();
+          return;
+        }
+        // Code source du mode projet (fichier JSX servi à part).
+        if (path.startsWith('/app/')) {
+          final id = path
+              .substring('/app/'.length)
+              .replaceFirst(RegExp(r'\.jsx$'), '');
+          final code = _previewProject[id];
+          if (code == null) {
+            req.response.statusCode = 404;
+            req.response.write('Projet introuvable');
+            req.response.close();
+            return;
+          }
+          req.response.headers.contentType =
+              ContentType('application', 'javascript', charset: 'utf-8');
+          req.response.headers.set('Cache-Control', 'no-store');
+          req.response.headers.set('X-Content-Type-Options', 'nosniff');
+          req.response.write(code);
+          req.response.close();
+          return;
+        }
         final segs = req.uri.pathSegments;
         final id = segs.length >= 2 ? segs[1] : '';
         final html = _previewPages[id];
@@ -1123,6 +1506,26 @@ class ToolRunner {
         req.response.headers.contentType =
             ContentType('text', 'html', charset: 'utf-8');
         req.response.headers.set('Cache-Control', 'no-store');
+        // Origine isolée : CSP restrictive, réseau sortant désactivé
+        // (connect-src 'none'). Les dépendances sont servies localement
+        // ('self') ; repli CDN uniquement si le cache local a échoué.
+        final scriptSrc = _previewAssetDir != null
+            ? "script-src 'self' 'unsafe-inline'; "
+            : "script-src 'unsafe-inline' https://unpkg.com; ";
+        req.response.headers.set(
+          'Content-Security-Policy',
+          "default-src 'none'; "
+              "$scriptSrc"
+              "style-src 'unsafe-inline'; "
+              "img-src data: blob:; "
+              "font-src data:; "
+              "connect-src 'none'; "
+              "media-src 'none'; "
+              "object-src 'none'; "
+              "base-uri 'none'; "
+              "form-action 'none'",
+        );
+        req.response.headers.set('X-Content-Type-Options', 'nosniff');
         req.response.write(html);
         req.response.close();
       });
@@ -1134,18 +1537,33 @@ class ToolRunner {
 
   /// Construit une URL pour prévisualiser du code HTML/React dans le navigateur embarqué.
   static Future<String> buildPreviewUrl(String code, String runtime,
-      {String title = 'Preview'}) async {
+      {String title = 'Preview', bool project = false}) async {
     await _ensurePreviewServer();
-    final html = buildPreviewHtml(code, runtime, title: title);
-    try {
-      File('C:/Users/evolu/AppData/Local/Temp/kilo/preview_debug.html')
-          .writeAsStringSync(html);
-    } catch (_) {}
+    // Dépendances locales figées (sans CDN) ; repli CDN si indisponible.
+    final assets = await PreviewAssets.ensure();
+    if (assets != null && assets.isNotEmpty) {
+      _previewAssetDir = File(assets.values.first).parent;
+    } else {
+      _previewAssetDir = null;
+    }
+    final localAssets = _previewAssetDir != null;
     final id = 'p${_previewSeq++}';
+    if (project) _previewProject[id] = _sanitizeJs(code);
+    final html = buildPreviewHtml(
+      code,
+      runtime,
+      title: title,
+      localAssets: localAssets,
+      projectId: id,
+      project: project,
+    );
     _previewPages[id] = html;
     if (_previewPages.length > 20) {
       final oldest = _previewPages.keys.first;
-      if (oldest != id) _previewPages.remove(oldest);
+      if (oldest != id) {
+        _previewPages.remove(oldest);
+        _previewProject.remove(oldest);
+      }
     }
     if (_previewPort == 0) {
       final b64 = base64Encode(utf8.encode(html));
@@ -1154,12 +1572,38 @@ class ToolRunner {
     return 'http://127.0.0.1:$_previewPort/preview/$id';
   }
 
-  static String buildPreviewHtml(String code, String runtime, {String title = 'Preview'}) {
+  static String buildPreviewHtml(String code, String runtime,
+      {String title = 'Preview',
+      bool localAssets = false,
+      String projectId = '',
+      bool project = false}) {
     final r = runtime.toLowerCase();
     if (r == 'react' || r == 'jsx' || r == 'tsx') {
       final cleaned = _sanitizeJs(code);
       final explicitRender =
           cleaned.contains('createRoot') || cleaned.contains('ReactDOM.render');
+      final reactSrc =
+          localAssets ? '/assets/react.js' : 'https://unpkg.com/react@18/umd/react.development.js';
+      final reactDomSrc = localAssets
+          ? '/assets/react-dom.js'
+          : 'https://unpkg.com/react-dom@18/umd/react-dom.development.js';
+      final babelSrc = localAssets
+          ? '/assets/babel.js'
+          : 'https://unpkg.com/@babel/standalone/babel.min.js';
+      final codeTag = project
+          ? '<script type="text/babel" data-presets="react" src="/app/$projectId.jsx"></script>'
+          : '''<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useMemo, useCallback, useReducer } = React;
+try {
+${cleaned}
+  if (!${explicitRender ? 'true' : 'false'} && typeof App !== 'undefined') {
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(React.createElement(App));
+  }
+} catch (e) {
+  window.__previewError(e);
+}
+</script>''';
       return '''<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -1179,9 +1623,9 @@ class ToolRunner {
     window.__previewError(e.reason);
   });
 </script>
-<script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
-<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
-<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="$reactSrc" crossorigin></script>
+<script src="$reactDomSrc" crossorigin></script>
+<script src="$babelSrc"></script>
 <style>
   html, body { margin: 0; min-height: 100%; }
   body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #111; }
@@ -1193,21 +1637,10 @@ class ToolRunner {
 <div id="root"><pre style="color:#888;font-family:monospace;padding:12px">Chargement du composant React…</pre></div>
 <script>
   if (typeof Babel === 'undefined' || typeof React === 'undefined') {
-    window.__previewError('CDN inaccessible : React/Babel n\\'ont pas pu être chargés (vérifie la connexion Internet).');
+    window.__previewError('React/Babel n\\'ont pas pu être chargés.');
   }
 </script>
-<script type="text/babel" data-presets="react">
-const { useState, useEffect, useRef, useMemo, useCallback, useReducer } = React;
-try {
-${cleaned}
-  if (!${explicitRender ? 'true' : 'false'} && typeof App !== 'undefined') {
-    const root = ReactDOM.createRoot(document.getElementById('root'));
-    root.render(React.createElement(App));
-  }
-} catch (e) {
-  window.__previewError(e);
-}
-</script>
+$codeTag
 </body>
 </html>''';
     }
@@ -1254,7 +1687,8 @@ ${code}
     if (code.trim().isEmpty) return const ToolResult(false, 'Code vide');
     final runtime = args['runtime'] ?? 'react';
     final title = (args['title'] ?? 'Preview').trim();
-    final url = await buildPreviewUrl(code, runtime, title: title);
+    final project = args['project'] == 'true';
+    final url = await buildPreviewUrl(code, runtime, title: title, project: project);
     return ToolResult(
       true,
       'Preview prêt: $title\nURL: $url',
@@ -1374,9 +1808,12 @@ ${code}
     }
     late final int port;
     late final String marker;
+    late final String token;
     try {
       final controller = await BrowserRegistry.waitFor(session);
-      port = await BrowserRegistry.initializeEnvironment();
+      final proxy = await BrowserRegistry.initializeProxiedEnvironment();
+      port = proxy.port;
+      token = proxy.token;
       final random = Random.secure();
       marker = 'aura_${List.generate(24, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
       await controller.executeScript('globalThis[${jsonEncode(marker)}] = true');
@@ -1390,6 +1827,7 @@ ${code}
       'id': id,
       'action': action,
       'port': port,
+      'token': token,
       'marker': marker,
       'url': args['url'],
       'selector': args['selector'],

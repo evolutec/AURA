@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/app_localizations.dart';
 import '../Parametres/settings_colors.dart';
 import 'cloud_provider.dart';
+import 'cloud_presets.dart';
 
 /// Formulaire d'enregistrement d'un fournisseur cloud.
 ///
@@ -12,6 +13,7 @@ class CloudProviderConfigDialog extends StatefulWidget {
   final SettingsColors colors;
   final AppLocalizations l10n;
   final CloudProvider? initial;
+  final CloudPreset? preset;
   final void Function(CloudProvider provider) onSave;
 
   const CloudProviderConfigDialog({
@@ -19,6 +21,7 @@ class CloudProviderConfigDialog extends StatefulWidget {
     required this.colors,
     required this.l10n,
     this.initial,
+    this.preset,
     required this.onSave,
   });
 
@@ -39,11 +42,14 @@ class _CloudProviderConfigDialogState extends State<CloudProviderConfigDialog> {
   void initState() {
     super.initState();
     final initial = widget.initial;
-    _nameController = TextEditingController(text: initial?.name ?? '');
-    _baseUrlController = TextEditingController(text: initial?.baseUrl ?? '');
+    final preset = widget.preset;
+    _nameController =
+        TextEditingController(text: initial?.name ?? preset?.name ?? '');
+    _baseUrlController =
+        TextEditingController(text: initial?.baseUrl ?? preset?.baseUrl ?? '');
     _apiKeyController = TextEditingController(text: initial?.apiKey ?? '');
     _modelsController = TextEditingController(
-      text: initial?.models.join(', ') ?? '',
+      text: (initial?.models ?? preset?.models ?? const []).join(', '),
     );
     _authType = initial?.authType ?? CloudAuthType.apiKey;
     _enabled = initial?.enabled ?? true;
@@ -59,21 +65,24 @@ class _CloudProviderConfigDialogState extends State<CloudProviderConfigDialog> {
   }
 
   void _save() {
-    final name = _nameController.text.trim();
-    if (name.isEmpty) return;
+    final preset = widget.preset;
+    final name = preset?.name ?? _nameController.text.trim();
+    if (name.isEmpty && preset == null) return;
     final provider = CloudProvider(
-      id: widget.initial?.id ?? _newId(),
+      id: widget.initial?.id ??
+          (preset != null ? 'preset_${preset.id}' : _newId()),
       name: name,
-      baseUrl: _baseUrlController.text.trim(),
+      baseUrl: preset?.baseUrl ?? _baseUrlController.text.trim(),
       apiKey: _apiKeyController.text.trim(),
-      authType: _authType,
-      models: _modelsController.text
-          .split(',')
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .toList(),
+      authType: preset != null ? CloudAuthType.apiKey : _authType,
+      models: preset?.models ??
+          _modelsController.text
+              .split(',')
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(),
       enabled: _enabled,
-      builtIn: widget.initial?.builtIn ?? false,
+      builtIn: preset != null || (widget.initial?.builtIn ?? false),
     );
     widget.onSave(provider);
     Navigator.of(context).pop();
@@ -114,40 +123,72 @@ class _CloudProviderConfigDialogState extends State<CloudProviderConfigDialog> {
                 ),
               ),
               const SizedBox(height: 20),
-              TextField(
-                controller: _nameController,
-                decoration: InputDecoration(
-                  labelText: l10n.provider,
-                  border: const OutlineInputBorder(),
-                  hintText: 'OpenAI, Anthropic, My API, …',
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _baseUrlController,
-                decoration: InputDecoration(
-                  labelText: 'Base URL / Endpoint',
-                  border: const OutlineInputBorder(),
-                  hintText: 'https://api.example.com/v1',
-                ),
-              ),
-              const SizedBox(height: 16),
-              SegmentedButton<CloudAuthType>(
-                segments: const [
-                  ButtonSegment(
-                    value: CloudAuthType.apiKey,
-                    label: Text('API Key'),
-                    icon: Icon(Icons.key),
+              if (widget.preset != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colors.accent.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  ButtonSegment(
-                    value: CloudAuthType.account,
-                    label: Text('Compte'),
-                    icon: Icon(Icons.account_circle),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.preset!.name,
+                        style: TextStyle(
+                          color: colors.text,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        widget.preset!.baseUrl,
+                        style: TextStyle(color: colors.muted, fontSize: 12),
+                      ),
+                    ],
                   ),
-                ],
-                selected: {_authType},
-                onSelectionChanged: (s) => setState(() => _authType = s.first),
-              ),
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (widget.preset == null) ...[
+                TextField(
+                  controller: _nameController,
+                  decoration: InputDecoration(
+                    labelText: l10n.provider,
+                    border: const OutlineInputBorder(),
+                    hintText: 'OpenAI, Anthropic, My API, …',
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _baseUrlController,
+                  decoration: InputDecoration(
+                    labelText: 'Base URL / Endpoint',
+                    border: const OutlineInputBorder(),
+                    hintText: 'https://api.example.com/v1',
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (widget.preset == null)
+                SegmentedButton<CloudAuthType>(
+                  segments: const [
+                    ButtonSegment(
+                      value: CloudAuthType.apiKey,
+                      label: Text('API Key'),
+                      icon: Icon(Icons.key),
+                    ),
+                    ButtonSegment(
+                      value: CloudAuthType.account,
+                      label: Text('Compte'),
+                      icon: Icon(Icons.account_circle),
+                    ),
+                  ],
+                  selected: {_authType},
+                  onSelectionChanged: (s) =>
+                      setState(() => _authType = s.first),
+                ),
               const SizedBox(height: 16),
               TextField(
                 controller: _apiKeyController,
@@ -156,19 +197,21 @@ class _CloudProviderConfigDialogState extends State<CloudProviderConfigDialog> {
                 decoration: InputDecoration(
                   labelText: 'API Key',
                   border: const OutlineInputBorder(),
-                  hintText: 'sk-…',
+                  hintText: widget.preset?.hint ?? 'sk-…',
                 ),
               ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _modelsController,
-                decoration: InputDecoration(
-                  labelText: l10n.installedModels,
-                  border: const OutlineInputBorder(),
-                  hintText: 'gpt-4o, claude-3-5-sonnet, …',
+              if (widget.preset == null) ...[
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _modelsController,
+                  decoration: InputDecoration(
+                    labelText: l10n.installedModels,
+                    border: const OutlineInputBorder(),
+                    hintText: 'gpt-4o, claude-3-5-sonnet, …',
+                  ),
+                  maxLines: 2,
                 ),
-                maxLines: 2,
-              ),
+              ],
               const SizedBox(height: 12),
               SwitchListTile(
                 value: _enabled,

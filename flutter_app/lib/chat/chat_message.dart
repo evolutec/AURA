@@ -74,6 +74,23 @@ class ChatMessage {
     this.tokensPerSec,
     List<ToolRun>? toolRuns,
   }) : toolRuns = toolRuns ?? const [];
+
+  Map<String, dynamic> toJson() => {
+        'isUser': isUser,
+        'text': text,
+        'tps': (tokensPerSec?.isFinite ?? false) ? tokensPerSec : null,
+        'toolRuns': toolRuns.map((r) => r.toJson()).toList(),
+      };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+        isUser: json['isUser'] as bool? ?? true,
+        text: json['text'] as String? ?? '',
+        tokensPerSec: (json['tps'] as num?)?.toDouble(),
+        toolRuns: (json['toolRuns'] as List?)
+                ?.map((r) => ToolRun.fromJson(r as Map<String, dynamic>))
+                .toList() ??
+            const [],
+      );
 }
 
 /// Bulle affichant un message (utilisateur ou modèle) avec actions.

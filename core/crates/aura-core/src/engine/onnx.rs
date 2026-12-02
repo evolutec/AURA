@@ -9,6 +9,7 @@
 
 use ort::session::Session;
 use ort::value::Tensor;
+use std::collections::HashMap;
 
 use crate::engine::InferenceEngine;
 use crate::error::{AuraError, AuraResult};
@@ -20,6 +21,8 @@ pub struct OnnxEngine {
     loaded: bool,
     input_names: Vec<String>,
     output_name: Option<String>,
+    /// Vocabulaire WordPiece chargé depuis `vocab.txt` (BERT/MiniLM).
+    vocab: Option<HashMap<String, i32>>,
 }
 
 impl OnnxEngine {
@@ -30,7 +33,106 @@ impl OnnxEngine {
             loaded: false,
             input_names: Vec::new(),
             output_name: None,
+            vocab: None,
         }
+    }
+
+    /// Charge un `vocab.txt` situé à côté du modèle (ou `<path>.vocab.txt`).
+    fn load_vocab(&self, model_path: &str) -> Option<HashMap<String, i32>> {
+        let p = std::path::Path::new(model_path);
+        let dir = p.parent()?;
+        let candidates = [
+            dir.join("vocab.txt"),
+            std::path::Path::new(&format!("{model_path}.vocab.txt")).to_path_buf(),
+        ];
+        for c in candidates {
+            if let Ok(content) = std::fs::read_to_string(&c) {
+                let mut map = HashMap::new();
+                for (i, line) in content.lines().enumerate() {
+                    let tok = line.trim();
+                    if !tok.is_empty() {
+                        map.insert(tok.to_string(), i as i32);
+                    }
+                }
+                if !map.is_empty() {
+                    return Some(map);
+                }
+            }
+        }
+        None
+    }
+
+    /// Tokenizer WordPiece minimal (repli octets si pas de vocabulaire).
+    fn tokenize(&self, text: &str) -> (Vec<i64>, Vec<i64>) {
+        const CLS: i64 = 1;
+        const SEP: i64 = 2;
+        const UNK: i64 = 100;
+        let Some(vocab) = &self.vocab else {
+            // Repli historique : ids dérivés des octets.
+            let seq_len = text.bytes().count().max(1);
+            let ids: Vec<i64> = text.bytes().map(|b| b as i64).collect();
+            let attention: Vec<i64> = vec![1i64; seq_len];
+            return (ids, attention);
+        };
+        let max_len = 512usize;
+        let mut ids: Vec<i64> = vec![CLS];
+        // Découpage grossier mots + ponctuation.
+        let mut words: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for ch in text.chars() {
+            if ch.is_whitespace() || ch.is_ascii_punctuation() {
+                if !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+                if ch.is_ascii_punctuation() {
+                    words.push(ch.to_string());
+                }
+            } else {
+                cur.push(ch);
+            }
+        }
+        if !cur.is_empty() {
+            words.push(cur);
+        }
+        'outer: for w in words {
+            let lower = w.to_lowercase();
+            let chars: Vec<char> = lower.chars().collect();
+            let mut start = 0usize;
+            let mut first = true;
+            while start < chars.len() {
+                let mut end = chars.len();
+                let mut found: Option<i32> = None;
+                while end > start {
+                    let mut piece = String::new();
+                    if !first {
+                        piece.push_str("##");
+                    }
+                    piece.extend(&chars[start..end]);
+                    if let Some(id) = vocab.get(&piece) {
+                        found = Some(*id);
+                        break;
+                    }
+                    end -= 1;
+                }
+                match found {
+                    Some(id) => {
+                        ids.push(id as i64);
+                        start = end;
+                        first = false;
+                    }
+                    None => {
+                        ids.push(UNK);
+                        break;
+                    }
+                }
+                if ids.len() >= max_len - 1 {
+                    break 'outer;
+                }
+            }
+        }
+        ids.push(SEP);
+        let attention: Vec<i64> = vec![1i64; ids.len()];
+        (ids, attention)
     }
 
     pub fn load_from_path(&mut self, path: &str) -> AuraResult<()> {
@@ -38,6 +140,7 @@ impl OnnxEngine {
             return Err(AuraError::Invalid(format!("model file not found: {path}")));
         }
         self.unload();
+        self.vocab = self.load_vocab(path);
 
         let env = ort::init().build().map_err(|e| AuraError::Engine(format!("ort init: {e}")))?;
         let session = Session::builder(&env)
@@ -83,6 +186,7 @@ impl crate::engine::InferenceEngine for OnnxEngine {
         self.path = None;
         self.input_names.clear();
         self.output_name = None;
+        self.vocab = None;
         self.loaded = false;
     }
 
@@ -102,14 +206,11 @@ impl crate::engine::InferenceEngine for OnnxEngine {
     }
 
     fn embed(&mut self, text: &str) -> AuraResult<Vec<f32>> {
-        let session = self.session.as_mut().ok_or(AuraError::NotLoaded)?;
+        // Tokenisation WordPiece (vocab.txt) ou repli octets (emprunt immuable).
+        let (ids, attention) = self.tokenize(text);
+        let seq_len = ids.len();
 
-        // Build inputs for all required tensors. MiniLM-style models need
-        // input_ids, attention_mask, token_type_ids. We derive ids from bytes
-        // (best-effort, no real tokenizer yet) and fill masks with sensible defaults.
-        let seq_len = text.bytes().count().max(1);
-        let ids: Vec<i64> = text.bytes().map(|b| b as i64).collect();
-        let attention: Vec<i64> = vec![1i64; seq_len];
+        let session = self.session.as_mut().ok_or(AuraError::NotLoaded)?;
         let token_type: Vec<i64> = vec![0i64; seq_len];
 
         let mut input_vec: Vec<(String, Tensor<i64>)> = Vec::new();

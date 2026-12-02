@@ -7,7 +7,11 @@ on:
 
 jobs:
   flutter:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: flutter_app
@@ -21,14 +25,16 @@ jobs:
       - run: flutter test
 
   rust:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: core
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
       - run: cargo test -p aura-core
-      - run: cargo build --target x86_64-pc-windows-msvc --release -p aura-core
+      - run: cargo build --release -p aura-core

@@ -11,6 +11,7 @@ const readline = require('readline');
 
 let browser = null;
 let debugPort = null;
+let debugToken = null;
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + '\n');
@@ -25,11 +26,18 @@ async function getPage(args) {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !args.marker) {
     throw new Error('Session WebView2 ou port CDP manquant');
   }
-  if (!browser || !browser.isConnected() || debugPort !== port) {
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, {
+  const token = args.token ? String(args.token) : '';
+  const headers = token ? { 'X-Aura-Token': token } : undefined;
+  const endpoint = token
+    ? `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`
+    : `http://127.0.0.1:${port}`;
+  if (!browser || !browser.isConnected() || debugPort !== port || debugToken !== token) {
+    browser = await chromium.connectOverCDP(endpoint, {
       timeout: 10000,
+      headers,
     });
     debugPort = port;
+    debugToken = token;
   }
   for (const context of browser.contexts()) {
     for (const candidate of context.pages()) {

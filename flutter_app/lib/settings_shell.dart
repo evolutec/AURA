@@ -7,6 +7,7 @@ import 'l10n/app_localizations.dart';
 import 'Parametres/Parametres/settings_colors.dart';
 import 'Parametres/Parametres/appearance.dart';
 import 'Parametres/Parametres/page_settings.dart';
+import 'Parametres/Parametres/page_privacy.dart';
 import 'Parametres/Parametres/logs_page.dart';
 import 'Parametres/CloudProviders/page_cloud.dart';
 import 'Parametres/LocalModels/page_local_models.dart';
@@ -44,6 +45,9 @@ class SettingsShell extends StatefulWidget {
     required this.downloads,
     required this.agents,
     required this.onAgentsChanged,
+    this.onExport,
+    this.onImport,
+    this.onShowToolHistory,
   });
 
   final List<(String, String)> languages;
@@ -66,6 +70,9 @@ class SettingsShell extends StatefulWidget {
   final DownloadManager downloads;
   final List<AgentProfile> agents;
   final Future<void> Function(List<AgentProfile>) onAgentsChanged;
+  final VoidCallback? onExport;
+  final VoidCallback? onImport;
+  final VoidCallback? onShowToolHistory;
 
   @override
   State<SettingsShell> createState() => _SettingsShellState();
@@ -236,16 +243,26 @@ class _SettingsShellState extends State<SettingsShell> {
         'label': AppLocalizations.of(context)!.stats,
         'id': 'stats',
       },
-      {
-        'icon': Icons.tune,
-        'label': AppLocalizations.of(context)!.settings,
-        'id': 'settings',
-      },
-       {
-         'icon': Icons.article,
-         'label': 'Logs',
-         'id': 'logs',
-       },
+        {
+          'icon': Icons.lock_outline,
+          'label': 'Confidentialité',
+          'id': 'privacy',
+        },
+        {
+          'icon': Icons.tune,
+          'label': AppLocalizations.of(context)!.settings,
+          'id': 'settings',
+        },
+{
+          'icon': Icons.article,
+          'label': 'Logs',
+          'id': 'logs',
+        },
+        {
+          'icon': Icons.backup,
+          'label': 'Données',
+          'id': 'data',
+        },
        {
          'icon': Icons.info_outline,
         'label': AppLocalizations.of(context)!.about,
@@ -291,7 +308,9 @@ class _SettingsShellState extends State<SettingsShell> {
 
   Widget _buildContent(SettingsColors colors) {
     switch (_selectedCategory) {
-      case 'settings':
+       case 'privacy':
+         return const PrivacyPage();
+       case 'settings':
         return SettingsPage(
           themeProfile: _themeProfile,
           lang: _lang,
@@ -363,9 +382,11 @@ class _SettingsShellState extends State<SettingsShell> {
         );
        case 'about':
          return const AboutPage();
-       case 'logs':
-         return const LogsPage();
-      default:
+        case 'logs':
+          return const LogsPage();
+       case 'data':
+         return _buildDataPage(colors);
+       default:
         return _buildPlaceholder(_selectedCategory);
     }
   }
@@ -381,6 +402,48 @@ class _SettingsShellState extends State<SettingsShell> {
           Text(label, style: TextStyle(fontSize: 16, color: colors.muted)),
         ],
       ),
+    );
+  }
+
+  Widget _buildDataPage(SettingsColors colors) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(
+          'Données',
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.bold,
+            color: colors.text,
+          ),
+        ),
+        const SizedBox(height: 16),
+        ListTile(
+          leading: Icon(Icons.download, color: colors.accent),
+          title: Text('Exporter les conversations',
+              style: TextStyle(color: colors.text)),
+          subtitle: Text('Sauvegarder toutes les conversations et pièces jointes',
+              style: TextStyle(color: colors.muted)),
+          onTap: widget.onExport,
+        ),
+        ListTile(
+          leading: Icon(Icons.upload, color: colors.accent),
+          title: Text('Importer les conversations',
+              style: TextStyle(color: colors.text)),
+          subtitle: Text('Restaurer les conversations depuis un fichier',
+              style: TextStyle(color: colors.muted)),
+          onTap: widget.onImport,
+        ),
+        if (widget.onShowToolHistory != null)
+          ListTile(
+            leading: Icon(Icons.history, color: colors.accent),
+            title: Text('Historique des outils',
+                style: TextStyle(color: colors.text)),
+            subtitle: Text('Liste chronologique des appels d\'outils',
+                style: TextStyle(color: colors.muted)),
+            onTap: widget.onShowToolHistory,
+          ),
+      ],
     );
   }
 

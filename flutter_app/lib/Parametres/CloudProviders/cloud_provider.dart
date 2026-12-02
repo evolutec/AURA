@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'provider_capabilities.dart';
+
 /// Type d'authentification d'un fournisseur cloud (inspiré de RikkaHub
 /// `ProviderSetting` : ApiKey, Account/OAuth, ChatGPT, Claude, Google, Grok, OpenAI).
 enum CloudAuthType {
@@ -43,6 +45,7 @@ class CloudProvider {
   final List<CloudCustomHeader> customHeaders;
   final bool enabled;
   final bool builtIn;
+  final ProviderCapabilities capabilities;
 
   const CloudProvider({
     required this.id,
@@ -54,6 +57,7 @@ class CloudProvider {
     this.customHeaders = const [],
     this.enabled = true,
     this.builtIn = false,
+    this.capabilities = ProviderCapabilities.cloud,
   });
 
   CloudProvider copyWith({
@@ -66,6 +70,7 @@ class CloudProvider {
     List<CloudCustomHeader>? customHeaders,
     bool? enabled,
     bool? builtIn,
+    ProviderCapabilities? capabilities,
   }) {
     return CloudProvider(
       id: id ?? this.id,
@@ -77,6 +82,7 @@ class CloudProvider {
       customHeaders: customHeaders ?? this.customHeaders,
       enabled: enabled ?? this.enabled,
       builtIn: builtIn ?? this.builtIn,
+      capabilities: capabilities ?? this.capabilities,
     );
   }
 
@@ -90,6 +96,7 @@ class CloudProvider {
     'customHeaders': customHeaders.map((h) => h.toJson()).toList(),
     'enabled': enabled,
     'builtIn': builtIn,
+    'capabilities': capabilities.toJson(),
   };
 
   factory CloudProvider.fromJson(Map<String, dynamic> json) => CloudProvider(
@@ -108,6 +115,10 @@ class CloudProvider {
         const [],
     enabled: json['enabled'] as bool? ?? true,
     builtIn: json['builtIn'] as bool? ?? false,
+    capabilities: json['capabilities'] is Map
+        ? ProviderCapabilities.fromJson(
+            (json['capabilities'] as Map).cast<String, dynamic>())
+        : ProviderCapabilities.cloud,
   );
 
   String toJsonString() => jsonEncode(toJson());

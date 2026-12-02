@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:webview_flutter_windows/webview_flutter_windows.dart';
 
+import 'cdp_proxy.dart';
+
 /// Registre des contrôleurs WebView par session navigateur.
 class BrowserRegistry {
   static final Map<String, WebviewController> _sessions = {};
@@ -10,16 +12,55 @@ class BrowserRegistry {
   static final Map<String, Completer<WebviewController>> _waiting = {};
   static final Map<String, Object> _errors = {};
   static Future<int>? _debugPort;
+  static DateTime? _debugPortAt;
 
-  static Future<int> initializeEnvironment() => _debugPort ??= _configure();
+  /// Durée de vie maximale du port CDP Playwright (recyclé après expiration).
+  static const Duration debugPortTtl = Duration(hours: 1);
+
+  static Future<int> initializeEnvironment() {
+    final at = _debugPortAt;
+    if (_debugPort != null &&
+        at != null &&
+        DateTime.now().difference(at) > debugPortTtl) {
+      // Port expiré : on force un nouveau port au prochain appel.
+      _debugPort = null;
+      _debugPortAt = null;
+    }
+    return _debugPort ??= _configure();
+  }
 
   static Future<int> _configure() async {
     try {
-      return await _initializeEnvironment();
+      final port = await _initializeEnvironment();
+      _debugPortAt = DateTime.now();
+      return port;
     } catch (_) {
       _debugPort = null;
+      _debugPortAt = null;
       rethrow;
     }
+  }
+
+  static CdpProxy? _proxy;
+
+  /// Proxy CDP authentifié (jeton) exposant le port de débogage de la WebView.
+  static CdpProxy? get proxy => _proxy;
+
+  /// Initialise l'environnement WebView puis démarre (ou réutilise) le proxy
+  /// CDP authentifié. Retourne le proxy à fournir à Playwright.
+  static Future<CdpProxy> initializeProxiedEnvironment() async {
+    final backendPort = await initializeEnvironment();
+    final existing = _proxy;
+    if (existing != null &&
+        existing.isRunning &&
+        existing.backendPort == backendPort) {
+      return existing;
+    }
+    await _proxy?.stop();
+    final p = CdpProxy(backendPort);
+    await p.start();
+    _proxy = p;
+    return p;
   }
 
   static Future<int> _initializeEnvironment() async {

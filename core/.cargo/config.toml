@@ -1,6 +1,9 @@
-[target.aarch64-linux-android]
-linker = "C:/Users/evolu/AppData/Local/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android21-clang.cmd"
-ar = "C:/Users/evolu/AppData/Local/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe"
-
-[build]
-target = "aarch64-linux-android"
+# Configuration Cargo portable.
+#
+# La cible par défaut est l'hôte (Windows/Linux/macOS). Pour compiler Android,
+# passer explicitement `--target aarch64-linux-android` (ou un autre ABI) et
+# renseigner les chemins NDK ci-dessous, propres à chaque machine :
+#
+# [target.aarch64-linux-android]
+# linker = "<chemin>/ndk/<version>/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android21-clang.cmd"
+# ar = "<chemin>/ndk/<version>/toolchains/llvm/prebuilt/<host>/bin/llvm-ar.exe"

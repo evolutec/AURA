@@ -21,6 +21,7 @@ class ExtensionStore {
           icon: 'search',
           config: {'provider': 'duckduckgo', 'max_results': '5'},
         ),
+        // Outils dangereux : désactivés par défaut (Phase 0 sécurité).
         ExtensionItem(
           id: 'tool_terminal',
           name: 'Terminal PC',
@@ -31,6 +32,7 @@ class ExtensionStore {
               'Args: {"command":"<commande>"}.',
           kind: ExtensionKind.tool,
           icon: 'terminal',
+          enabled: false,
           config: {'timeout_s': '60'},
         ),
         ExtensionItem(
@@ -41,6 +43,7 @@ class ExtensionStore {
               'TypeScript, Rust, React/JSX, HTML/CSS) pour les calculs et scripts.',
           kind: ExtensionKind.tool,
           icon: 'terminal',
+          enabled: false,
           config: {'runtime': 'python', 'timeout_s': '30'},
         ),
         ExtensionItem(
@@ -52,6 +55,7 @@ class ExtensionStore {
               'Alternative PC : contrôler le PC via un agent local (HTTP/CLI) plutôt qu\'ADB.',
           kind: ExtensionKind.tool,
           icon: 'phone_android',
+          enabled: false,
           config: {'host': '127.0.0.1', 'port': '5555'},
         ),
         ExtensionItem(
@@ -62,6 +66,7 @@ class ExtensionStore {
               'Args: {"action":"read"} ou {"action":"write","text":"..."}.',
           kind: ExtensionKind.tool,
           icon: 'content_copy',
+          enabled: false,
           config: {},
         ),
         ExtensionItem(
@@ -73,6 +78,7 @@ class ExtensionStore {
               '{"action":"kill","pid":1234} / {"action":"kill","name":"app.exe"}.',
           kind: ExtensionKind.tool,
           icon: 'memory',
+          enabled: false,
           config: {},
         ),
         ExtensionItem(
@@ -83,6 +89,7 @@ class ExtensionStore {
               'Args: {"path":"C:/Users","ext":"gguf"}.',
           kind: ExtensionKind.tool,
           icon: 'folder',
+          enabled: true,
           config: {},
         ),
         ExtensionItem(
@@ -93,6 +100,7 @@ class ExtensionStore {
               'Args: {"url":"https://..."}.',
           kind: ExtensionKind.tool,
           icon: 'public',
+          enabled: true,
           config: {},
         ),
         ExtensionItem(
@@ -103,6 +111,7 @@ class ExtensionStore {
               'embarqué. Args: {"code":"<jsx/html>","runtime":"react|html","title":"..."}.',
           kind: ExtensionKind.tool,
           icon: 'code',
+          enabled: false,
           config: {},
         ),
         ExtensionItem(
@@ -114,6 +123,62 @@ class ExtensionStore {
               'Args: {"action":"navigate","url":"https://..."} ou {"action":"click","selector":"..."}.',
           kind: ExtensionKind.tool,
           icon: 'public',
+          enabled: false,
+          config: {},
+        ),
+        ExtensionItem(
+          id: 'tool_file_read',
+          name: 'Lire un fichier',
+          description:
+              'Lit le contenu d\'un fichier (texte brut). '
+              'Args: {"path":"C:/Users/evolu/notes.txt"}.',
+          kind: ExtensionKind.tool,
+          icon: 'folder_open',
+          enabled: false,
+          config: {},
+        ),
+        ExtensionItem(
+          id: 'tool_file_writer',
+          name: 'Écrire un fichier',
+          description:
+              'Écrit un fichier texte à un chemin donné. '
+              'Args: {"path":"C:/Users/evolu/out.txt","content":"..."}.',
+          kind: ExtensionKind.tool,
+          icon: 'edit_note',
+          enabled: false,
+          config: {},
+        ),
+        ExtensionItem(
+          id: 'tool_git',
+          name: 'Git',
+          description:
+              'Exécute une commande git dans le terminal (clone, status, log, add, commit). '
+              'Args: {"args":"status"}.',
+          kind: ExtensionKind.tool,
+          icon: 'code',
+          enabled: false,
+          config: {},
+        ),
+        ExtensionItem(
+          id: 'tool_docker',
+          name: 'Docker',
+          description:
+              'Exécute une commande docker (ps, run, build, logs). '
+              'Args: {"args":"ps"}.',
+          kind: ExtensionKind.tool,
+          icon: 'container',
+          enabled: false,
+          config: {},
+        ),
+        ExtensionItem(
+          id: 'tool_sql_query',
+          name: 'Requête SQL',
+          description:
+              'Exécute une requête SQL sur une base SQLite via sqlite3 CLI. '
+              'Args: {"database":"/path/db.sqlite","query":"SELECT 1"}.',
+          kind: ExtensionKind.tool,
+          icon: 'storage',
+          enabled: false,
           config: {},
         ),
       ];
@@ -176,6 +241,28 @@ class ExtensionStore {
         list.add(def);
         changed = true;
       }
+      // Phase 0 sécurité : les outils dangereux sont désactivés par défaut,
+      // même pour les installations existantes qui les avaient activés.
+      const dangerousDefaults = <String>{
+        'tool_terminal',
+        'tool_sandbox_exec',
+        'tool_adb_wifi',
+        'tool_clipboard',
+        'tool_process',
+        'tool_browser_preview',
+        'tool_browser_playwright',
+        'tool_file_read',
+        'tool_file_writer',
+        'tool_git',
+        'tool_docker',
+        'tool_sql_query',
+      };
+      list.forEach((e) {
+        if (dangerousDefaults.contains(e.id) && e.enabled) {
+          e.enabled = false;
+          changed = true;
+        }
+      });
       if (changed) await save(list);
       return list;
     } catch (_) {

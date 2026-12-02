@@ -86,9 +86,21 @@ class AppLogger {
   }
 
   static void request(String tool, String payload) =>
-      log('REQUEST', '$tool ${_oneLine(payload)}');
+      log('REQUEST', '$tool ${_oneLine(_mask(payload))}');
   static void response(String tool, String payload) =>
-      log('RESPONSE', '$tool ${_oneLine(payload)}');
+      log('RESPONSE', '$tool ${_oneLine(_mask(payload))}');
+
+  /// Masque les valeurs potentiellement sensibles avant journalisation.
+  static String _mask(String s) {
+    var out = s;
+    out = out.replaceAllMapped(RegExp(r'(sk-[A-Za-z0-9_\-]{8,})'), (_) => 'sk-***');
+    out = out.replaceAllMapped(RegExp(r'(AKIA[0-9A-Z]{16})'), (_) => 'AKIA-***');
+    out = out.replaceAllMapped(RegExp(r'(Bearer\s+)[A-Za-z0-9._\-]{8,}'), (m) => '${m.group(1)}***');
+    out = out.replaceAllMapped(RegExp(
+        r'("(api[_-]?key|token|password|secret|authorization|key)"?\s*:\s*"?)([^"\s}]+)'),
+        (m) => '${m.group(1)}***');
+    return out;
+  }
 
   static String _oneLine(String s) {
     final one = s.replaceAll('\n', ' ').trim();
