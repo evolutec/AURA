@@ -187,13 +187,13 @@ abstract class AppLocalizations {
   /// No description provided for @voicePipelineDescription.
   ///
   /// In en, this message translates to:
-  /// **'Local speech recognition feeds the selected AURA model; system text-to-speech reads its answer.'**
+  /// **'Input speech model → selected local or cloud reasoning model → native or selected TTS output.'**
   String get voicePipelineDescription;
 
   /// No description provided for @voiceS2SDescription.
   ///
   /// In en, this message translates to:
-  /// **'A single local audio model listens and speaks on desktop. The selected AURA chat model and its tools are not used in this mode.'**
+  /// **'Separate input ASR → selected local or cloud reasoning model → selected local speech output model. Barge-in cancels the current reply.'**
   String get voiceS2SDescription;
 
   /// No description provided for @voiceS2SDesktopOnly.
@@ -241,7 +241,7 @@ abstract class AppLocalizations {
   /// No description provided for @voiceS2SModelDescription.
   ///
   /// In en, this message translates to:
-  /// **'Loads a GGUF model with llama.cpp\'s realtime audio endpoint. LFM3-Omni is the verified preset; other repositories are experimental.'**
+  /// **'This model synthesizes only the final answer from the reasoning model. LFM3-Omni is the verified preset; other repositories are experimental.'**
   String get voiceS2SModelDescription;
 
   /// No description provided for @huggingFaceRepo.
@@ -319,13 +319,13 @@ abstract class AppLocalizations {
   /// No description provided for @voiceModel.
   ///
   /// In en, this message translates to:
-  /// **'Conversation model'**
+  /// **'Intermediate reasoning model'**
   String get voiceModel;
 
   /// No description provided for @voiceModelDescription.
   ///
   /// In en, this message translates to:
-  /// **'Voice mode uses this model independently from the model selected for regular chat.'**
+  /// **'Choose the local or cloud model that reasons over each recognized voice turn in either mode.'**
   String get voiceModelDescription;
 
   /// No description provided for @voiceProvider.
@@ -357,6 +357,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Speech voice'**
   String get voiceOutputVoice;
+
+  /// No description provided for @testVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Test voice'**
+  String get testVoice;
+
+  /// No description provided for @ttsVoiceIdHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank to use the model default'**
+  String get ttsVoiceIdHint;
+
+  /// No description provided for @ttsVoiceIdDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a voice ID supported by the selected TTS model.'**
+  String get ttsVoiceIdDescription;
 
   /// No description provided for @microphoneSensitivity.
   ///
@@ -1131,6 +1149,102 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter one suggested prompt per line.'**
   String get quickPromptsHint;
+
+  /// No description provided for @voiceArchitectureTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Full-Duplex Voice Architecture'**
+  String get voiceArchitectureTitle;
+
+  /// No description provided for @voiceArchitectureDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone → VAD + Whisper ASR → LLM Reasoning → Kokoro TTS → Speaker. Continuous VAD enables barge-in during synthesis.'**
+  String get voiceArchitectureDescription;
+
+  /// No description provided for @whisperModelLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Whisper Model'**
+  String get whisperModelLabel;
+
+  /// No description provided for @whisperModelDescriptionSidecar.
+  ///
+  /// In en, this message translates to:
+  /// **'faster-whisper model loaded by the Python sidecar. Larger models improve accuracy.'**
+  String get whisperModelDescriptionSidecar;
+
+  /// No description provided for @whisperDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Device'**
+  String get whisperDevice;
+
+  /// No description provided for @whisperComputeType.
+  ///
+  /// In en, this message translates to:
+  /// **'Compute Type'**
+  String get whisperComputeType;
+
+  /// No description provided for @kokoroTtsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Kokoro TTS'**
+  String get kokoroTtsTitle;
+
+  /// No description provided for @kokoroTtsLanguage.
+  ///
+  /// In en, this message translates to:
+  /// **'Language'**
+  String get kokoroTtsLanguage;
+
+  /// No description provided for @kokoroTtsVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice'**
+  String get kokoroTtsVoice;
+
+  /// No description provided for @kokoroTtsSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Speed'**
+  String get kokoroTtsSpeed;
+
+  /// No description provided for @vadSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice Activity Detection & Barge-in'**
+  String get vadSectionTitle;
+
+  /// No description provided for @vadSectionDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Silero VAD runs continuously in the sidecar. It detects speech for transcription and enables interruption during synthesis.'**
+  String get vadSectionDescription;
+
+  /// No description provided for @vadSensitivity.
+  ///
+  /// In en, this message translates to:
+  /// **'VAD Sensitivity'**
+  String get vadSensitivity;
+
+  /// No description provided for @vadSensitivityDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Lower = more sensitive (detects whispers). Higher = fewer false positives.'**
+  String get vadSensitivityDescription;
+
+  /// No description provided for @bargeInEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Barge-in Enabled'**
+  String get bargeInEnabled;
+
+  /// No description provided for @bargeInDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow interrupting the response by speaking. VAD continues listening during synthesis.'**
+  String get bargeInDescription;
 }
 
 class _AppLocalizationsDelegate

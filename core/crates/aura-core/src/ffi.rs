@@ -11,7 +11,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
 use serde::Serialize;
@@ -19,7 +19,9 @@ use serde::Serialize;
 use crate::engine::selector::EngineManager;
 use crate::hardware;
 use crate::model::ModelRegistry;
+use crate::orchestrator::ModelOrchestrator;
 use crate::session::ChatSession;
+use crate::tools::ToolHandler;
 use crate::types::{ChatMessage, EngineKind, GenerationParams, ModelDescriptor, Role};
 
 thread_local! {
@@ -375,6 +377,610 @@ pub extern "C" fn aura_session_free(session: *mut AuraSession) {
     if !session.is_null() {
         unsafe {
             drop(Box::from_raw(session));
+        }
+    }
+}
+
+// --- orchestrator -----------------------------------------------------------
+
+/// Parse a textual engine kind ("llama", "onnx", "mock", ...).
+fn parse_engine_kind(s: &str) -> EngineKind {
+    match s.to_ascii_lowercase().as_str() {
+        "llama" | "gguf" => EngineKind::Llama,
+        "onnx" => EngineKind::Onnx,
+        "sherpa" | "sherpa-onnx" => EngineKind::SherpaOnnx,
+        "whisper" => EngineKind::Whisper,
+        "litert" | "litertlm" => EngineKind::LiteRtLm,
+        "minicpm" | "minicpm-v" => EngineKind::MiniCpmV,
+        "diffusion" => EngineKind::Diffusion,
+        _ => EngineKind::Mock,
+    }
+}
+
+/// Opaque orchestrator handle.
+pub struct AuraOrchestrator {
+    orch: ModelOrchestrator,
+}
+
+/// Create a new orchestrator (no model loaded yet).
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_create() -> *mut AuraOrchestrator {
+    Box::into_raw(Box::new(AuraOrchestrator {
+        orch: ModelOrchestrator::new(),
+    }))
+}
+
+/// Free an orchestrator handle.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_free(orch: *mut AuraOrchestrator) {
+    if !orch.is_null() {
+        unsafe {
+            drop(Box::from_raw(orch));
+        }
+    }
+}
+
+/// Load the main orchestrator model (LFM3-OMNI) from a GGUF path.
+/// Returns 0 on success, -1 on error (see `aura_last_error`).
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_load(orch: *mut AuraOrchestrator, path: *const c_char) -> c_int {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return -1;
+    }
+    let p = match cstr_to_string(path) {
+        Some(s) => s,
+        None => {
+            set_err("path is null");
+            return -1;
+        }
+    };
+    let o = unsafe { &mut *orch };
+    match o.orch.load_orchestrator(&p) {
+        Ok(()) => 0,
+        Err(e) => {
+            set_err(e.to_string());
+            -1
+        }
+    }
+}
+
+/// Register a specialist model (name, path, kind). Returns 0 on success, -1 on error.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_register_specialist(
+    orch: *mut AuraOrchestrator,
+    name: *const c_char,
+    path: *const c_char,
+    kind: *const c_char,
+) -> c_int {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return -1;
+    }
+    let name = match cstr_to_string(name) {
+        Some(s) => s,
+        None => {
+            set_err("name is null");
+            return -1;
+        }
+    };
+    let path = cstr_to_string(path).unwrap_or_default();
+    let kind = parse_engine_kind(&cstr_to_string(kind).unwrap_or_default());
+    let o = unsafe { &mut *orch };
+    o.orch.register_specialist(&name, &path, kind);
+    0
+}
+
+/// Direct query to the orchestrator (streaming). Returns the full text (must be freed).
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_query(
+    orch: *mut AuraOrchestrator,
+    text: *const c_char,
+    params_json: *const c_char,
+    cb: Option<AuraTokenCb>,
+    user_data: *mut c_void,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let prompt = match cstr_to_string(text) {
+        Some(s) => s,
+        None => {
+            set_err("text is null");
+            return ptr::null_mut();
+        }
+    };
+    let params = parse_params(params_json);
+    let o = unsafe { &mut *orch };
+    let result = o.orch.query(&prompt, &params, &mut |tok: &str| {
+        if let Some(f) = cb {
+            if let Ok(cs) = CString::new(tok) {
+                f(cs.as_ptr(), user_data);
+            }
+        }
+    });
+    match result {
+        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Delegated query: orchestrator + specialists, then synthesis (streaming).
+/// `specialists_json` is a JSON array of specialist names (empty array = all).
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_query_delegated(
+    orch: *mut AuraOrchestrator,
+    text: *const c_char,
+    params_json: *const c_char,
+    specialists_json: *const c_char,
+    cb: Option<AuraTokenCb>,
+    user_data: *mut c_void,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let prompt = match cstr_to_string(text) {
+        Some(s) => s,
+        None => {
+            set_err("text is null");
+            return ptr::null_mut();
+        }
+    };
+    let params = parse_params(params_json);
+    let specialists: Vec<String> = match cstr_to_string(specialists_json) {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(&s).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let o = unsafe { &mut *orch };
+    let result = o.orch.query_delegated(&prompt, &params, &specialists, &mut |tok: &str| {
+        if let Some(f) = cb {
+            if let Ok(cs) = CString::new(tok) {
+                f(cs.as_ptr(), user_data);
+            }
+        }
+    });
+    match result {
+        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Interrupt the current generation.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_interrupt(orch: *mut AuraOrchestrator) {
+    if !orch.is_null() {
+        unsafe {
+            (*orch).orch.interrupt();
+        }
+    }
+}
+
+/// Status snapshot as JSON (must be freed).
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_status_json(orch: *mut AuraOrchestrator) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let o = unsafe { &*orch };
+    json_to_c(&o.orch.status())
+}
+
+/// Parse a textual generation mode ("text", "audio", "interleaved").
+fn parse_generation_mode(s: &str) -> crate::orchestrator::GenerationMode {
+    use crate::orchestrator::GenerationMode;
+    match s.to_ascii_lowercase().as_str() {
+        "audio" | "speech" | "tts" => GenerationMode::Audio,
+        "interleaved" | "mixed" => GenerationMode::Interleaved,
+        _ => GenerationMode::Text,
+    }
+}
+
+/// Query with an explicit generation mode ("text", "audio", "interleaved").
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_query_mode(
+    orch: *mut AuraOrchestrator,
+    text: *const c_char,
+    mode: *const c_char,
+    params_json: *const c_char,
+    cb: Option<AuraTokenCb>,
+    user_data: *mut c_void,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let prompt = match cstr_to_string(text) {
+        Some(s) => s,
+        None => {
+            set_err("text is null");
+            return ptr::null_mut();
+        }
+    };
+    let mode = parse_generation_mode(&cstr_to_string(mode).unwrap_or_default());
+    let params = parse_params(params_json);
+    let o = unsafe { &mut *orch };
+    let result = o.orch.query_mode(&prompt, mode, &params, &mut |tok: &str| {
+        if let Some(f) = cb {
+            if let Ok(cs) = CString::new(tok) {
+                f(cs.as_ptr(), user_data);
+            }
+        }
+    });
+    match result {
+        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// ASR natif LFM3-Omni : audio PCM f32 16 kHz → texte (JSON string, must be freed).
+/// `audio` pointe sur `n_samples` flottants.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_transcribe(
+    orch: *mut AuraOrchestrator,
+    audio: *const f32,
+    n_samples: usize,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let slice: &[f32] = if audio.is_null() || n_samples == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(audio, n_samples) }
+    };
+    let o = unsafe { &mut *orch };
+    match o.orch.transcribe(slice) {
+        Ok(text) => CString::new(text).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// TTS natif LFM3-Omni : texte → parole 24 kHz.
+/// Retourne un JSON `{ "sample_rate": 24000, "pcm": [f32...] }` (must be freed).
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_synthesize(
+    orch: *mut AuraOrchestrator,
+    text: *const c_char,
+    voice: *const c_char,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let text = cstr_to_string(text).unwrap_or_default();
+    let voice = cstr_to_string(voice).unwrap_or_else(|| "female".into());
+    let o = unsafe { &mut *orch };
+    match o.orch.synthesize(&text, &voice) {
+        Ok(pcm) => {
+            #[derive(Serialize)]
+            struct TtsOut {
+                sample_rate: u32,
+                pcm: Vec<f32>,
+            }
+            json_to_c(&TtsOut {
+                sample_rate: 24000,
+                pcm,
+            })
+        }
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Branche un runtime audio `llama-tts` (binaire + GGUF + mmproj).
+/// `output` : "raw" (f32) ou "wav". Retourne 0 si succès, -1 sinon.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_set_audio_runtime(
+    orch: *mut AuraOrchestrator,
+    binary: *const c_char,
+    model: *const c_char,
+    mmproj: *const c_char,
+    lang: *const c_char,
+    output: *const c_char,
+    asr_binary: *const c_char,
+) -> c_int {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return -1;
+    }
+    let binary = cstr_to_string(binary).unwrap_or_default();
+    let model = cstr_to_string(model).unwrap_or_default();
+    if binary.is_empty() || model.is_empty() {
+        set_err("binary and model paths are required");
+        return -1;
+    }
+    let lang = cstr_to_string(lang).unwrap_or_else(|| "fr".into());
+    let output = cstr_to_string(output).unwrap_or_else(|| "wav".into());
+    let mut cfg = crate::audio::LlamaTtsConfig::new(binary, model).with_lang(lang);
+    if let Some(mm) = cstr_to_string(mmproj) {
+        if !mm.is_empty() {
+            cfg = cfg.with_mmproj(mm);
+        }
+    }
+    if let Some(asr) = cstr_to_string(asr_binary) {
+        if !asr.is_empty() {
+            cfg = cfg.with_asr_binary(asr);
+        }
+    }
+    cfg.output = if output.eq_ignore_ascii_case("raw") {
+        crate::audio::OutputFormat::RawF32
+    } else {
+        crate::audio::OutputFormat::Wav
+    };
+    let o = unsafe { &mut *orch };
+    o.orch
+        .set_audio_runtime(Box::new(crate::audio::LlamaTtsRuntime::new(cfg)));
+    0
+}
+
+// --- tool calling -----------------------------------------------------------
+
+/// Enregistre un outil externe (schema JSON, sans handler natif).
+/// Retourne 0 si succès, -1 sinon.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_register_tool(
+    orch: *mut AuraOrchestrator,
+    schema_json: *const c_char,
+) -> c_int {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return -1;
+    }
+    let schema_str = cstr_to_string(schema_json).unwrap_or_default();
+    let schema: serde_json::Value = match serde_json::from_str(&schema_str) {
+        Ok(v) => v,
+        Err(e) => {
+            set_err(format!("invalid schema json: {e}"));
+            return -1;
+        }
+    };
+    let name = schema
+        .get("function")
+        .and_then(|f| f.get("name"))
+        .and_then(|n| n.as_str())
+        .unwrap_or("tool")
+        .to_string();
+    let o = unsafe { &mut *orch };
+    o.orch.register_tool(&name, schema, None);
+    0
+}
+
+/// Enregistre un outil natif builtin ("calculator" ou "echo").
+/// Retourne 0 si succès, -1 sinon.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_register_builtin_tool(
+    orch: *mut AuraOrchestrator,
+    name: *const c_char,
+) -> c_int {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return -1;
+    }
+    let name = cstr_to_string(name).unwrap_or_default();
+    let o = unsafe { &mut *orch };
+    match name.as_str() {
+        "calculator" => {
+            let h = crate::tools::CalculatorTool;
+            o.orch.register_tool("calculator", h.schema(), Some(Box::new(h)));
+            0
+        }
+        "echo" => {
+            let h = crate::tools::EchoTool;
+            o.orch.register_tool("echo", h.schema(), Some(Box::new(h)));
+            0
+        }
+        _ => {
+            set_err(format!("unknown builtin tool: {name}"));
+            -1
+        }
+    }
+}
+
+/// Requête avec tool calling (streaming). Retourne le texte final.
+/// Les appels d'outils externes sont disponibles via `aura_orchestrator_last_tool_calls_json`.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_query_with_tools(
+    orch: *mut AuraOrchestrator,
+    text: *const c_char,
+    params_json: *const c_char,
+    max_rounds: c_int,
+    cb: Option<AuraTokenCb>,
+    user_data: *mut c_void,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let prompt = match cstr_to_string(text) {
+        Some(s) => s,
+        None => {
+            set_err("text is null");
+            return ptr::null_mut();
+        }
+    };
+    let params = parse_params(params_json);
+    let rounds = if max_rounds <= 0 { 4 } else { max_rounds as usize };
+    let o = unsafe { &mut *orch };
+    let result = o
+        .orch
+        .query_with_tools(&prompt, &params, rounds, &mut |tok: &str| {
+            if let Some(f) = cb {
+                if let Ok(cs) = CString::new(tok) {
+                    f(cs.as_ptr(), user_data);
+                }
+            }
+        });
+    match result {
+        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Suite avec outils externes (resultats JSON). Retourne le texte final.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_continue_with_tools(
+    orch: *mut AuraOrchestrator,
+    results_json: *const c_char,
+    params_json: *const c_char,
+    max_rounds: c_int,
+    cb: Option<AuraTokenCb>,
+    user_data: *mut c_void,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let results = cstr_to_string(results_json).unwrap_or_else(|| "[]".into());
+    let params = parse_params(params_json);
+    let rounds = if max_rounds <= 0 { 4 } else { max_rounds as usize };
+    let o = unsafe { &mut *orch };
+    let result = o
+        .orch
+        .continue_with_tools(&results, &params, rounds, &mut |tok: &str| {
+            if let Some(f) = cb {
+                if let Ok(cs) = CString::new(tok) {
+                    f(cs.as_ptr(), user_data);
+                }
+            }
+        });
+    match result {
+        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Les derniers appels d'outils parses en JSON (must be freed).
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_last_tool_calls_json(
+    orch: *mut AuraOrchestrator,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let o = unsafe { &*orch };
+    json_to_c(&o.orch.last_tool_calls())
+}
+
+/// Délégation parallèle (streaming) : interroge les spécialistes en concurrence.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_query_delegated_parallel(
+    orch: *mut AuraOrchestrator,
+    text: *const c_char,
+    params_json: *const c_char,
+    specialists_json: *const c_char,
+    cb: Option<AuraTokenCb>,
+    user_data: *mut c_void,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let prompt = match cstr_to_string(text) {
+        Some(s) => s,
+        None => {
+            set_err("text is null");
+            return ptr::null_mut();
+        }
+    };
+    let params = parse_params(params_json);
+    let specialists: Vec<String> = match cstr_to_string(specialists_json) {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(&s).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let o = unsafe { &mut *orch };
+    let result = o.orch.query_delegated_parallel(
+        &prompt,
+        &params,
+        &specialists,
+        &mut |tok: &str| {
+            if let Some(f) = cb {
+                if let Ok(cs) = CString::new(tok) {
+                    f(cs.as_ptr(), user_data);
+                }
+            }
+        },
+    );
+    match result {
+        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Requête multimodale en un tour (audio + images + texte).
+/// `audio` : PCM f32 16 kHz (peut être null). `images_json` : JSON array de chemins.
+#[no_mangle]
+pub extern "C" fn aura_orchestrator_query_multimodal(
+    orch: *mut AuraOrchestrator,
+    text: *const c_char,
+    audio: *const f32,
+    n_samples: usize,
+    images_json: *const c_char,
+    params_json: *const c_char,
+    cb: Option<AuraTokenCb>,
+    user_data: *mut c_void,
+) -> *mut c_char {
+    if orch.is_null() {
+        set_err("orchestrator is null");
+        return ptr::null_mut();
+    }
+    let prompt = cstr_to_string(text).unwrap_or_default();
+    let audio_slice: Option<&[f32]> = if audio.is_null() || n_samples == 0 {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(audio, n_samples) })
+    };
+    let images: Vec<String> = match cstr_to_string(images_json) {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(&s).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let params = parse_params(params_json);
+    let o = unsafe { &mut *orch };
+    let result = o.orch.query_multimodal(
+        &prompt,
+        audio_slice,
+        &images,
+        &params,
+        &mut |tok: &str| {
+            if let Some(f) = cb {
+                if let Ok(cs) = CString::new(tok) {
+                    f(cs.as_ptr(), user_data);
+                }
+            }
+        },
+    );
+    match result {
+        Ok(s) => CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(e) => {
+            set_err(e.to_string());
+            ptr::null_mut()
         }
     }
 }

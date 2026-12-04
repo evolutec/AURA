@@ -19,6 +19,7 @@
 ## 2. UI / UX — ce qui diffère
 
 ### 2.1 Layout adaptatif
+
 | Élément | Mobile (Android/iOS) | Desktop (Win/Linux/macOS) |
 |---|---|---|
 | **Sidebar** | Coulissante (overlay, bouton hamburger) | Fixe ou repliable (largeur 64↔280px) |
@@ -31,6 +32,7 @@
 | **Orientation** | Portrait + paysage | Paysage uniquement |
 
 ### 2.2 Ce qui doit être adapté dans AURA
+
 - **Détecter le form factor** au runtime (`Platform.isAndroid/iOS` vs desktop)
 - **Sidebar** : overlay drawer sur mobile, fixe sur desktop
 - **Modale settings** : bottom sheet plein écran sur mobile, modale centrée sur desktop
@@ -42,6 +44,7 @@
 ## 3. Permissions — ce qui diffère
 
 ### 3.1 Tableau des permissions par plateforme
+
 | Permission | Android | iOS | macOS | Linux | Windows |
 |---|---|---|---|---|---|
 | **Micro (ASR/voix)** | `RECORD_AUDIO` (runtime) | `NSMicrophoneUsageDescription` | `NSMicrophoneUsageDescription` | PulseAudio/PipeWire | Microphone (privacy settings) |
@@ -57,6 +60,7 @@
 | **ADB** | Wireless debugging / Shizuku | ❌ Impossible | N/A | N/A | N/A |
 
 ### 3.2 Ce qui doit être adapté dans AURA
+
 - **Gestion des permissions runtime** : Android (13+) et iOS demandent au runtime ; desktop non
 - **Fallback gracieux** : si micro/caméra refusé → désactiver la feature concernée
 - **`NS*UsageDescription`** : strings obligatoires dans `Info.plist` iOS/macOS
@@ -77,6 +81,7 @@
 | **Silent** | Oui (canaux) | Oui (critical alerts) | Oui | N/A | Oui |
 
 ### Ce qui doit être adapté
+
 - **Canaux de notification** Android (importance, son, vibration)
 - **Catégories** iOS (identifier les types de notifs)
 - **Fallback** : si pas de permission → notifs in-app uniquement
@@ -93,6 +98,7 @@
 | **macOS/Linux/Windows** | ✅ (contrôler un Android) | Embarquer `adb` et contrôler un appareil connecté |
 
 ### Ce qui doit être adapté
+
 - **Android** : Shizuku (privilèges shell sans root) ou ADB sans fil
 - **Desktop** : embarquer `adb` pour contrôler un Android connecté (USB/réseau)
 - **iOS** : désactivé, proposer App Intents / Shortcuts à la place
@@ -111,6 +117,7 @@
 | **Windows** | Windows Sandbox / Job Objects | ✅ (conhost) | ✅ |
 
 ### Ce qui doit être adapté
+
 - **Android/iOS** : WASM uniquement (Wasmtime), pas de code natif arbitraire
 - **Desktop** : sandbox natif (bubblewrap Linux, Windows Sandbox) + terminal réel
 - **Fallback** : WASM pour tous, natif sur desktop
@@ -130,6 +137,7 @@
 | **Mode stealth** | Icon hiding (launcher) | N/A | N/A |
 
 ### Ce qui doit être adapté
+
 - **Android** : AppWidgets (Glance), QS Tile, PROCESS_TEXT, App Functions
 - **iOS** : WidgetKit, Share Extension, App Intents
 - **Desktop** : menu contextuel, raccourcis clavier
@@ -147,6 +155,7 @@
 | **Auto-start au boot** | BootReceiver | ❌ (notifications push) | Login items / systemd |
 
 ### Ce qui doit être adapté
+
 - **Android** : Foreground Service pour l'inférence (avec notification persistante)
 - **iOS** : BGTaskScheduler pour tâches courtes ; inférence longue impossible en background
 - **Desktop** : process persistant, pas de contrainte
@@ -166,6 +175,7 @@
 | **Web** | N/A | N/A | `ffi_stub.dart` (mock) |
 
 ### Ce qui doit être adapté
+
 - **iOS** : libs statiques (`.a`), pas de `.dylib` (App Store n'autorise pas le dlopen)
 - **Android** : une `.so` par ABI (arm64-v8a, armeabi-v7a, x86_64)
 - **Desktop** : `.dylib`/`.so`/`.dll` dans le bundle
@@ -184,6 +194,7 @@
 | **Windows** | .exe / MSIX | SmartScreen / EV cert | Libre / Microsoft Store |
 
 ### Ce qui doit être adapté
+
 - **iOS** : Apple Developer account ($99/an), provisioning profiles
 - **macOS** : Notarisation (compte Apple requis)
 - **Android** : Keystore de signature, Play Console
@@ -204,6 +215,7 @@
 | **Windows** | DPAPI / Credential Manager | SQLite | BitLocker (natif) |
 
 ### Ce qui doit être adapté
+
 - **iOS/macOS** : Keychain (natif)
 - **Android** : EncryptedSharedPreferences
 - **Windows** : DPAPI
@@ -222,6 +234,7 @@
 | **Linux/Windows** | Autorisé | Aucune |
 
 ### Ce qui doit être adapté
+
 - **Loopback uniquement** : autoriser cleartext pour `127.0.0.1`/`localhost` (serveur llama local)
 - **HTTPS partout else** : providers cloud, mises à jour
 - **Fallback** : whitelist loopback
@@ -237,15 +250,35 @@
 | **Desktop** | 8–64+ Go | Libre (swap) | Plusieurs moteurs possibles |
 
 ### Ce qui doit être adapté
+
 - **Mobile** : `RamMonitor` strict, un seul moteur à la fois
 - **Desktop** : `RamMonitor` souple, plusieurs moteurs si RAM suffisante
 - **Fallback** : CPU uniquement si pas de GPU/NPU
 
 ---
 
-## 14. Ce qui doit être implémenté par plateforme (résumé)
+## 14. Système vocal — ce qui diffère
+
+| Plateforme | Mode vocal | Sidecar Python | Audio natif |
+|---|---|---|---|
+| **Android** | ⚠️ Partiel | ❌ (pas de sidecar) | Flutter TTS / Speech-to-text |
+| **iOS** | ⚠️ Partiel | ❌ (pas de sidecar) | Flutter TTS / Speech-to-text |
+| **macOS** | ✅ Complet | ⚠️ Via Python embed | Core Audio |
+| **Linux** | ✅ Complet | ✅ Python natif | PulseAudio/PipeWire |
+| **Windows** | ✅ Complet | ✅ Python natif | WASAPI |
+
+### Ce qui doit être adapté
+
+- **Mobile** : fallback vers système natif (pas de sidecar Python embarqué)
+- **Desktop** : sidecar Python complet (faster-whisper + Kokoro + Silero VAD)
+- **Commun** : VAD + barge-in configurables dans Paramètres > Voix
+
+---
+
+## 15. Ce qui doit être implémenté par plateforme (résumé)
 
 ### Commun (toutes plateformes)
+
 - ✅ Core Rust FFI (déjà fait)
 - ✅ Chat local + cloud
 - ✅ Catalogue modèles
@@ -253,6 +286,7 @@
 - ✅ i18n, thème, glassmorphism
 
 ### Android (spécifique)
+
 - [ ] AppWidgets (Glance)
 - [ ] QS Tile
 - [ ] PROCESS_TEXT + Share target
@@ -264,6 +298,7 @@
 - [ ] `usesCleartextTraffic=false` + loopback
 
 ### iOS (spécifique)
+
 - [ ] WidgetKit
 - [ ] Share Extension
 - [ ] App Intents / Shortcuts
@@ -274,6 +309,7 @@
 - [ ] Libs statiques (.a)
 
 ### macOS (spécifique)
+
 - [ ] Menu bar tray
 - [ ] Touch Bar (optionnel)
 - [ ] Keychain
@@ -281,6 +317,7 @@
 - [ ] Universal binary (Intel + ARM)
 
 ### Linux (spécifique)
+
 - [ ] AppImage / Flatpak
 - [ ] System tray (libappindicator)
 - [ ] Secret Service (libsecret)
@@ -288,6 +325,7 @@
 - [ ] proot pour terminal
 
 ### Windows (spécifique)
+
 - [ ] System tray
 - [ ] Toast notifications (WinRT)
 - [ ] DPAPI (Credential Manager)
@@ -297,15 +335,17 @@
 
 ---
 
-## 15. Priorités d'implémentation par plateforme
+## 16. Priorités d'implémentation par plateforme
 
 ### Phase 1 (MVP) — Desktop uniquement
+
 1. Windows/Linux/macOS avec Flutter
 2. Core Rust FFI
 3. Chat local (llama.cpp) + cloud
 4. Pas de widgets/mobile-specific
 
 ### Phase 2 — Android
+
 1. Build APK/AAB
 2. Shizuku pour ADB
 3. Foreground Service
@@ -313,6 +353,7 @@
 5. Share target + PROCESS_TEXT
 
 ### Phase 3 — iOS
+
 1. Build IPA
 2. Keychain
 3. WidgetKit
@@ -320,6 +361,7 @@
 5. App Intents
 
 ### Phase 4 — Polish
+
 1. Notarisation macOS
 2. Flatpak Linux
 3. MSIX Windows

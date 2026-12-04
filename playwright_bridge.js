@@ -88,16 +88,44 @@ function runAction(id, action, args) {
   );
 }
 
+async function gotoWithFallback(p, url, timeout) {
+  const candidates = [url];
+  try {
+    const u = new URL(url);
+    const labels = u.hostname.split('.');
+    for (let n = labels.length - 1; n >= 2; n--) {
+      const host = labels.slice(labels.length - n).join('.');
+      if (host && host !== u.hostname) {
+        u.hostname = host;
+        candidates.push(u.toString());
+      }
+    }
+  } catch (_) {}
+  let lastErr = null;
+  for (const candidate of candidates) {
+    try {
+      await p.goto(candidate, { timeout, waitUntil: 'domcontentloaded' });
+      return { url: p.url(), title: await p.title() };
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e && e.message ? e.message : e);
+      if (!/ERR_NAME_NOT_RESOLVED/.test(msg)) throw e;
+    }
+  }
+  throw lastErr;
+}
+
 async function handle(id, action, args) {
   switch (action) {
     case 'navigate': {
       if (!args.url) return { error: 'url_required' };
       const p = await getPage(args);
-      await p.goto(args.url, {
-        timeout: args.timeout || 30000,
-        waitUntil: 'domcontentloaded',
-      });
-      return { result: { url: p.url(), title: await p.title() } };
+      const res = await gotoWithFallback(
+        p,
+        args.url,
+        args.timeout || 30000,
+      );
+      return { result: res };
     }
     case 'observe': {
       const p = await getPage(args);

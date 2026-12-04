@@ -19,6 +19,9 @@ pub mod ram;
 pub mod model;
 pub mod engine;
 pub mod session;
+pub mod audio;
+pub mod orchestrator;
+pub mod tools;
 pub mod ffi;
 
 /// Core version string.

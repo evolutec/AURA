@@ -87,5 +87,15 @@ Analyses/
 # Node (pont Playwright)
 node_modules/
 
+# Python sidecar
+flutter_app/sidecar/
+flutter_app/assets/sidecar/
+flutter_app/sidecar/venv/
+flutter_app/sidecar/dist/
+flutter_app/sidecar/build/
+flutter_app/sidecar/__pycache__/
+flutter_app/sidecar/*.pyc
+flutter_app/assets/sidecar/
+
 # Keep pubspec.lock for apps
 !pubspec.lock

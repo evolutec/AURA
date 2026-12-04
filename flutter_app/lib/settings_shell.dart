@@ -6,10 +6,12 @@ import 'llama_server.dart';
 import 'l10n/app_localizations.dart';
 import 'Parametres/Parametres/settings_colors.dart';
 import 'Parametres/Parametres/appearance.dart';
-import 'services/duplex_voice_service.dart';
+import 'services/voice_settings.dart';
+import 'services/voice/model_registry.dart';
 import 'Parametres/Parametres/page_settings.dart';
 import 'Parametres/Parametres/page_privacy.dart';
 import 'Parametres/Parametres/duplex_voice_page.dart';
+import 'Parametres/Parametres/core_page.dart';
 import 'Parametres/Parametres/logs_page.dart';
 import 'Parametres/CloudProviders/page_cloud.dart';
 import 'Parametres/CloudProviders/cloud_provider.dart';
@@ -51,17 +53,14 @@ class SettingsShell extends StatefulWidget {
     required this.voiceSettings,
     required this.localVoiceModels,
     required this.cloudProviders,
-    required this.desktopAudioRuntimeAvailable,
-    required this.ttsVoices,
     required this.onVoiceSettingsChanged,
-    required this.loadedAsrModel,
-    required this.loadedS2SModel,
-    required this.onPrepareAsrModel,
-    required this.onPrepareS2SModel,
-    required this.listS2SModels,
-    required this.onDeleteS2SModel,
-    required this.listAsrEngines,
-    required this.onDeleteAsrEngine,
+    required this.onPrepareModel,
+    required this.onTestTtsVoice,
+    required this.onDownloadKokoro,
+      this.selectedModel,
+      this.onModelChanged,
+      this.coreConfig,
+      this.onCoreConfigChanged,
     this.onExport,
     this.onImport,
     this.onShowToolHistory,
@@ -87,30 +86,25 @@ class SettingsShell extends StatefulWidget {
   final DownloadManager downloads;
   final List<AgentProfile> agents;
   final Future<void> Function(List<AgentProfile>) onAgentsChanged;
-  final DuplexVoiceSettings voiceSettings;
+  final VoiceSettings voiceSettings;
   final List<String> localVoiceModels;
   final List<CloudProvider> cloudProviders;
-  final bool desktopAudioRuntimeAvailable;
-  final List<Map<String, String>> ttsVoices;
-  final ValueChanged<DuplexVoiceSettings> onVoiceSettingsChanged;
-  final String? loadedAsrModel;
-  final String? loadedS2SModel;
+  final ValueChanged<VoiceSettings> onVoiceSettingsChanged;
   final Future<void> Function(
-    String engine,
-    String modelId,
+    String whisperModel,
+    String device,
+    String computeType,
     ValueChanged<double> onProgress,
   )
-  onPrepareAsrModel;
-  final Future<void> Function(
-    String repo,
-    String quantization,
-    ValueChanged<double> onProgress,
-  )
-  onPrepareS2SModel;
-  final List<Map<String, dynamic>> Function() listS2SModels;
-  final Future<void> Function(String path) onDeleteS2SModel;
-  final List<Map<String, dynamic>> Function() listAsrEngines;
-  final Future<void> Function(String path) onDeleteAsrEngine;
+  onPrepareModel;
+  final Future<void> Function(String model, String voice, String lang)
+  onTestTtsVoice;
+  final Future<void> Function(String lang, ValueChanged<double> onProgress)
+  onDownloadKokoro;
+  final String? selectedModel;
+  final ValueChanged<String?>? onModelChanged;
+  final CoreConfig? coreConfig;
+  final ValueChanged<CoreConfig>? onCoreConfigChanged;
   final VoidCallback? onExport;
   final VoidCallback? onImport;
   final VoidCallback? onShowToolHistory;
@@ -128,9 +122,9 @@ class _SettingsShellState extends State<SettingsShell> {
   late String _idleMinutes;
   late AppearanceSettings _appearance;
   late List<AgentProfile> _agents;
-  late DuplexVoiceSettings _voiceSettings;
+  late VoiceSettings _voiceSettings;
 
-  String _selectedCategory = 'settings';
+  String _selectedCategory = 'core';
 
   final Map<String, Map<String, String>> _modelConfigs = {};
 
@@ -242,6 +236,11 @@ class _SettingsShellState extends State<SettingsShell> {
   Widget _buildMenuItems(SettingsColors colors) {
     final items = [
       {
+        'icon': Icons.memory,
+        'label': 'Core',
+        'id': 'core',
+      },
+      {
         'icon': Icons.cloud,
         'label': AppLocalizations.of(context)!.cloudProviders,
         'id': 'cloud',
@@ -334,25 +333,30 @@ class _SettingsShellState extends State<SettingsShell> {
     switch (_selectedCategory) {
       case 'privacy':
         return const PrivacyPage();
+      case 'core':
+        return CorePage(
+          localModels: widget.localVoiceModels,
+          cloudProviders: widget.cloudProviders,
+          modelsDir: _modelsDir,
+          onPrepareModel: widget.onPrepareModel,
+          selectedModel: widget.selectedModel,
+          onModelChanged: (value) => widget.onModelChanged?.call(value),
+          coreConfig: widget.coreConfig,
+          onCoreConfigChanged: (value) => widget.onCoreConfigChanged?.call(value),
+        );
       case 'voice':
         return DuplexVoicePage(
           settings: _voiceSettings,
           localModels: widget.localVoiceModels,
           cloudProviders: widget.cloudProviders,
-          desktopAudioRuntimeAvailable: widget.desktopAudioRuntimeAvailable,
-          voices: widget.ttsVoices,
-          loadedAsrModel: widget.loadedAsrModel,
-          loadedS2SModel: widget.loadedS2SModel,
-          onPrepareAsrModel: widget.onPrepareAsrModel,
-          onPrepareS2SModel: widget.onPrepareS2SModel,
-          listS2SModels: widget.listS2SModels,
-          onDeleteS2SModel: widget.onDeleteS2SModel,
-          listAsrEngines: widget.listAsrEngines,
-          onDeleteAsrEngine: widget.onDeleteAsrEngine,
+          modelsDir: _modelsDir,
           onChanged: (settings) {
             setState(() => _voiceSettings = settings);
             widget.onVoiceSettingsChanged(settings);
           },
+          onPrepareModel: widget.onPrepareModel,
+          onTestTtsVoice: widget.onTestTtsVoice,
+          onDownloadKokoro: widget.onDownloadKokoro,
         );
       case 'settings':
         return SettingsPage(
@@ -379,6 +383,7 @@ class _SettingsShellState extends State<SettingsShell> {
       case 'local':
         return LocalModelsPage(
           modelsDir: _modelsDir,
+          coreModel: widget.selectedModel ?? '',
           idleMinutes: int.tryParse(_idleMinutes) ?? 5,
           hardware: widget.hardware,
           multiServers: widget.multiServers,
@@ -511,6 +516,11 @@ class _SettingsShellState extends State<SettingsShell> {
   // Download management (stays in shell per task requirements)
 
   void _deleteModelFile(String name) {
+    if (name.toLowerCase() == 'lfm3-omni.gguf' ||
+        name.toLowerCase() == 'lfm3-omni-mmproj.gguf') {
+      widget.showBanner('LFM3-Omni est protégé comme orchestrateur principal.');
+      return;
+    }
     final path = '$_modelsDir${Platform.pathSeparator}$name';
     try {
       final f = File(path);

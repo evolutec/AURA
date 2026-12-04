@@ -48,6 +48,22 @@ void main() {
       expect(r.args['expression'], '2+2');
     });
 
+    test('extractToolCallWithTypes parse le format natif LFM3-Omni', () {
+      final close = '</' 'parameter>';
+      final r = ToolRunner.extractToolCallWithTypes(
+        '<tool_call> <function=tool_browser_playwright> '
+        '<parameter=action> navigate ' +
+            close +
+            '<parameter=url> https://www.google.fr ' +
+            close +
+            '</function> </tool_call>',
+      );
+      expect(r, isNotNull);
+      expect(r!.name, 'tool_browser_playwright');
+      expect(r.args['action'], 'navigate');
+      expect(r.args['url'], 'https://www.google.fr');
+    });
+
     test('parseMcpName décompose correctement', () {
       final parsed = ToolRunner.parseMcpName('mcp__github__search');
       expect(parsed, isNotNull);

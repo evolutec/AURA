@@ -38,8 +38,14 @@ class LlamaServerProcess {
   Timer? _idleTimer;
   final int idleMinutes;
   final String? gpuVendor;
+  final bool keepAlive;
 
-  LlamaServerProcess({this.idleMinutes = 5, this.gpuVendor, this.serverId = 0});
+  LlamaServerProcess({
+    this.idleMinutes = 5,
+    this.gpuVendor,
+    this.serverId = 0,
+    this.keepAlive = false,
+  });
 
   /// Backends to try, in priority order, for the detected GPU vendor.
   List<String> _backendOrder() {
@@ -55,11 +61,17 @@ class LlamaServerProcess {
     }
   }
 
-  Future<void> start(String modelPath, {String? mmprojPath, int? port, bool reasoningOff = false}) async {
+  Future<void> start(
+    String modelPath, {
+    String? mmprojPath,
+    int? port,
+    bool reasoningOff = false,
+  }) async {
     _modelPath = modelPath;
     _mmprojPath = mmprojPath;
     _hfRepo = null;
-    _reasoningOff = reasoningOff;
+    _reasoningOff =
+        reasoningOff || modelPath.toLowerCase().contains('lfm3-omni');
     if (port != null) fixedPort = port;
     if (fixedPort != null && await _healthCheck(fixedPort!)) {
       _port = fixedPort;
@@ -83,6 +95,7 @@ class LlamaServerProcess {
           modelPath,
           const Duration(seconds: 120),
           mmprojPath: mmprojPath,
+          reasoningOff: _reasoningOff,
         );
         _activeBackend = backend;
         return;
@@ -99,6 +112,7 @@ class LlamaServerProcess {
           modelPath,
           const Duration(seconds: 120),
           mmprojPath: mmprojPath,
+          reasoningOff: _reasoningOff,
         );
         _activeBackend = 'legacy';
         return;
@@ -118,7 +132,8 @@ class LlamaServerProcess {
     _modelPath = 'hf:$repoWithQuant';
     _mmprojPath = null;
     _hfRepo = repoWithQuant;
-    _reasoningOff = reasoningOff;
+    _reasoningOff =
+        reasoningOff || repoWithQuant.toLowerCase().contains('lfm3-omni');
     if (port != null) fixedPort = port;
     if (fixedPort != null && await _healthCheck(fixedPort!)) {
       _port = fixedPort;
@@ -143,7 +158,7 @@ class LlamaServerProcess {
           _modelPath!,
           const Duration(minutes: 15),
           hfRepo: repoWithQuant,
-          reasoningOff: reasoningOff,
+          reasoningOff: _reasoningOff,
         );
         _activeBackend = backend;
         return;
@@ -160,7 +175,7 @@ class LlamaServerProcess {
           _modelPath!,
           const Duration(minutes: 15),
           hfRepo: repoWithQuant,
-          reasoningOff: reasoningOff,
+          reasoningOff: _reasoningOff,
         );
         _activeBackend = 'legacy';
         return;
@@ -297,7 +312,7 @@ class LlamaServerProcess {
 
   void _touchIdle() {
     _idleTimer?.cancel();
-    if (idleMinutes <= 0) return;
+    if (keepAlive || idleMinutes <= 0) return;
     _idleTimer = Timer(Duration(minutes: idleMinutes), () {
       kill();
     });

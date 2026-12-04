@@ -12,12 +12,14 @@ import 'dart:ui';
 import 'dart:ffi' hide Size;
 
 import 'ffi/ffi_bindings.dart';
+import 'core/orchestrator.dart';
 import 'llama_server.dart';
 import 'logger.dart';
 import 'services/app_ffi.dart';
 import 'services/speech_service.dart';
-import 'services/duplex_voice_service.dart';
-import 'services/s2s_voice_service.dart';
+import 'services/voice_sidecar_service.dart';
+import 'services/voice/model_registry.dart';
+import 'services/voice_settings.dart';
 import 'services/database_service.dart';
 import 'security/browser_action_policy.dart';
 import 'rag/user_memory.dart';
@@ -309,8 +311,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _sidebarExpanded = true;
   final TextEditingController _textController = TextEditingController();
   final SpeechService _speech = SpeechService();
-  final DuplexVoiceService _duplexVoice = DuplexVoiceService();
-  late final S2SVoiceService _s2sVoice = S2SVoiceService(gpuVendor: _gpuVendor);
+  final VoiceSidecarService _voiceSidecar = VoiceSidecarService();
   final FocusNode _composerFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   final ScrollController _dockScrollController = ScrollController();
@@ -360,6 +361,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   set _topK(String v) => _app.topK = v;
   String get _maxTokens => _app.maxTokens;
   set _maxTokens(String v) => _app.maxTokens = v;
+  String _coreModel = 'lfm3-omni.gguf';
+  CoreConfig _coreConfig = const CoreConfig();
   bool _reasoningEnabled = false;
   bool get _toolsEnabled => _app.toolsEnabled;
   set _toolsEnabled(bool v) => _app.toolsEnabled = v;
@@ -367,16 +370,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isGenerating = false;
   bool _voiceMode = false;
   bool _voiceModeStarting = false;
-  bool _activeS2SMode = false;
+  bool _voiceModeStopping = false;
   int _voiceModeRequest = 0;
-  DuplexVoiceSettings _duplexVoiceSettings = const DuplexVoiceSettings();
+  VoiceSettings _voiceSettings = const VoiceSettings();
   double _whisperModelProgress = 0;
-  final List<String> _duplexTranscripts = [];
-  bool _processingDuplexTranscripts = false;
-  int? _pendingS2SUserIndex;
-  int? _activeS2SAssistantIndex;
+  final List<String> _voiceTranscripts = [];
+  bool _processingVoiceTranscripts = false;
   Future<void>? _activeSend;
   bool _cancelRequested = false;
+  String _voiceSpokenBuffer = '';
+  final List<String> _voiceSpeakQueue = [];
+  bool _voiceWorkerRunning = false;
+  String _voiceRevealed = '';
+  int _voiceModelIndex = -1;
   final Map<String, String> _multiStatus = {};
   final Map<String, LlamaServerProcess> _multiServers = {};
   CloudBackend? _cloudBackend;
@@ -394,6 +400,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<dynamic> _voiceModelsCatalog() {
     return [
       {
+        'id': 'whisper-tiny-q5_1',
+        'name': 'Whisper Tiny Q5_1',
+        'download_url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin',
+        'size_mb': 31,
+        'extension': 'bin',
+        'fileName': 'ggml-tiny-q5_1',
+      },
+      {
+        'id': 'whisper-base-q5_1',
+        'name': 'Whisper Base Q5_1',
+        'download_url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
+        'size_mb': 57,
+        'extension': 'bin',
+        'fileName': 'ggml-base-q5_1',
+      },
+      {
         'id': 'whisper-small-q5_1',
         'name': 'Whisper Small Q5_1',
         'download_url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
@@ -408,6 +430,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'size_mb': 1420,
         'extension': 'bin',
         'fileName': 'ggml-medium-q5_0',
+      },
+      {
+        'id': 'whisper-large-v3-q5_0',
+        'name': 'Whisper Large v3 Q5_0',
+        'download_url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin',
+        'size_mb': 1100,
+        'extension': 'bin',
+        'fileName': 'ggml-large-v3-q5_0',
       },
       {
         'id': 'whisper-large-v3-turbo-q5_0',
@@ -470,7 +500,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed && _voiceMode) {
-      unawaited(_stopDuplexVoiceMode());
+      unawaited(_stopVoiceMode());
     }
     // Les serveurs sont persistés et adoptés au prochain lancement : on ne les
     // tue pas au cycle de vie. Le timer d'inactivité gère la libération VRAM.
@@ -479,8 +509,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    for (final s in _multiServers.values) {
-      s.sleep(); // libère la VRAM (tue le process) à la fermeture de l'appli
+    for (final entry in _multiServers.entries) {
+      if (_isOrchestratorModel(entry.key)) {
+        entry.value.detach();
+      } else {
+        entry.value.sleep();
+      }
     }
     for (final c in _mcpClients.values) {
       c.dispose();
@@ -490,8 +524,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _composerFocusNode.dispose();
     _scrollController.dispose();
     _speech.dispose();
-    _duplexVoice.dispose();
-    _s2sVoice.dispose();
+    _voiceSidecar.dispose();
     super.dispose();
   }
 
@@ -509,7 +542,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _loadPrefs() async {
     await _app.load();
+    final support = await getApplicationSupportDirectory();
+    final auraModelsDir =
+        '${support.path}${Platform.pathSeparator}models';
+    if (_modelsDir.isEmpty) {
+      _modelsDir = auraModelsDir;
+    }
     final prefs = await SharedPreferences.getInstance();
+    _coreModel = prefs.getString('core_model') ?? 'lfm3-omni.gguf';
+    final coreConfigRaw = prefs.getString('core_config');
+    if (coreConfigRaw != null && coreConfigRaw.isNotEmpty) {
+      try {
+        _coreConfig = CoreConfig.fromJson(jsonDecode(coreConfigRaw) as Map<String, dynamic>);
+      } catch (_) {
+        _coreConfig = const CoreConfig();
+      }
+    }
+    // (Re)charge l'orchestrateur avec le modèle Core (cerveau) configuré.
+    var orchestratorLoaded = false;
+    try {
+      final ok = initAuraOrchestrator(_modelsDir, modelFile: _coreModel);
+      orchestratorLoaded = ok;
+      AppLogger.info(
+        ok
+            ? 'Core orchestrator loaded ($_coreModel) from $_modelsDir'
+            : 'Core orchestrator not loaded ($_coreModel) from $_modelsDir (model missing or backend unavailable)',
+      );
+    } catch (e) {
+      AppLogger.error('Orchestrator init failed: $e');
+    }
     final rawServers = prefs.getString('servers');
     if (rawServers != null && rawServers.isNotEmpty) {
       try {
@@ -535,19 +596,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (mounted) setState(() {});
     _cloudProviders = await CloudProviderStore().load();
-    final rawDuplexVoice = prefs.getString('duplex_voice_settings');
-    if (rawDuplexVoice != null) {
+    final rawVoice = prefs.getString('voice_settings');
+    if (rawVoice != null) {
       try {
-        _duplexVoiceSettings = DuplexVoiceSettings.decode(rawDuplexVoice);
+        _voiceSettings = VoiceSettings.decode(rawVoice);
       } catch (e) {
-        AppLogger.error('load duplex voice settings failed: $e');
+        AppLogger.error('load voice settings failed: $e');
       }
     } else {
       final provider = _selectedProvider;
       final voiceCloudProvider = _cloudProviders
           .where((p) => p.enabled && p.models.contains(_selectedModel))
           .firstOrNull;
-      _duplexVoiceSettings = DuplexVoiceSettings(
+      _voiceSettings = VoiceSettings(
         provider: provider,
         model:
             _selectedModel != null &&
@@ -565,7 +626,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _multiAgentEnabled = prefs.getBool('multi_agent') ?? false;
     await _loadRag();
     await _refreshToolsAvailability();
+
+    // Le modèle Core (cerveau/orchestrateur) est chargé et sélectionné au
+    // démarrage (persistance). Les autres modèles locaux/cloud sont des
+    // spécialistes délégués, ils ne prennent jamais sa place.
+    final coreFile = '$_modelsDir${Platform.pathSeparator}$_coreModel';
+    if (File(coreFile).existsSync()) {
+      _selectedProvider = 'local';
+      _selectedModel = _coreModel;
+      _loadedModels.add(_coreModel);
+      _voiceSettings = _voiceSettings.copyWith(
+        provider: 'local',
+        model: _coreModel,
+        cloudProviderId: '',
+      );
+      if (!_serverMeta.containsKey(_coreModel)) {
+        _serverMeta[_coreModel] = _ServerMeta(
+          id: _nextServerId++,
+          port: 64100 + _nextServerId * 7,
+          model: _coreModel,
+          mmproj: _coreModel.toLowerCase() == 'lfm3-omni.gguf'
+              ? '$_modelsDir${Platform.pathSeparator}lfm3-omni-mmproj.gguf'
+              : null,
+        );
+      }
+      AppLogger.info(
+        orchestratorLoaded
+            ? 'Core model $_coreModel selected as chat orchestrator'
+            : 'Core model $_coreModel selected; native FFI loader unavailable, using llama-server',
+      );
+    }
+
     _restoreServers();
+    _savePrefs();
   }
 
   /// Au lancement, adopte les serveurs encore vivants (créés à une session
@@ -579,6 +672,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         idleMinutes: int.tryParse(_idleMinutes) ?? 5,
         gpuVendor: _gpuVendor,
         serverId: entry.id,
+        keepAlive: _isOrchestratorModel(entry.model),
       );
       proc.fixedPort = entry.port;
       final alive =
@@ -654,6 +748,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       jsonEncode(_serverMeta.values.map((m) => m.toJson()).toList()),
     );
     await prefs.setBool('multi_agent', _multiAgentEnabled);
+    await prefs.setString('core_model', _coreModel);
+    await prefs.setString('core_config', _coreConfig.encode());
+    await prefs.setString(
+      'voice_settings',
+      jsonEncode(_voiceSettings.toJson()),
+    );
     _saveRag();
   }
 
@@ -1579,7 +1679,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       onStop: _stopGeneration,
       onAttach: _attachContext,
       onVoiceInput: _toggleVoiceInput,
-      onToggleVoiceMode: _toggleDuplexVoiceMode,
+      onToggleVoiceMode: _toggleVoiceMode,
       voiceListening: _speech.isListening,
       voiceModeEnabled: _voiceMode,
       voiceModeLoading: _voiceModeStarting,
@@ -2110,7 +2210,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleVoiceInput() async {
-    if (_voiceMode) await _stopDuplexVoiceMode();
+    if (_voiceMode) await _stopVoiceMode();
     final initial = _textController.value;
     final selection = initial.selection;
     final start = selection.isValid
@@ -2128,24 +2228,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? ' $after'
         : after;
     var expectedText = initial.text;
-    var interrupted = false;
     final chatId = _currentChat;
-    return _speech.toggle(
+    await _speech.toggle(
       onText: (words) {
-        if (!mounted || interrupted) return;
+        if (!mounted) return;
         if (_currentChat != chatId || _textController.text != expectedText) {
-          interrupted = true;
           _showBanner(AppLocalizations.of(context)!.voiceDraftChanged);
           unawaited(_speech.stop());
           return;
         }
-        expectedText = '$prefix$words$suffix';
+        final spoken = words.trim();
+        if (spoken.isEmpty) return;
+        expectedText = '$prefix$spoken$suffix';
         _textController.value = TextEditingValue(
-          text: expectedText,
+          text: '$prefix$spoken$suffix',
           selection: TextSelection.collapsed(
-            offset: prefix.length + words.length,
+            offset: prefix.length + spoken.length,
           ),
         );
+        expectedText = _textController.text;
       },
       onListeningChanged: () {
         if (mounted) setState(() {});
@@ -2158,47 +2259,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _toggleDuplexVoiceMode() async {
+  Future<void> _toggleVoiceMode() async {
     AppLogger.info(
       '[Voice] Toggle: voiceMode=$_voiceMode, starting=$_voiceModeStarting',
     );
     if (_voiceModeStarting) {
-      await _stopDuplexVoiceMode();
+      await _stopVoiceMode();
       return;
     }
     if (_voiceMode) {
-      await _stopDuplexVoiceMode();
+      await _stopVoiceMode();
       return;
     }
 
-    final settings = _duplexVoiceSettings;
-    if (settings.mode == 's2s' && !isDesktop) {
-      _showBanner(AppLocalizations.of(context)!.voiceS2SDesktopOnly);
+    final settings = _voiceSettings;
+    if (!_voiceReasonerConfigured(settings)) {
+      _showBanner(AppLocalizations.of(context)!.voiceModelRequired);
       return;
     }
+
     final request = ++_voiceModeRequest;
     setState(() {
       _voiceModeStarting = true;
       _voiceMode = true;
-      _activeS2SMode = settings.mode == 's2s';
     });
     try {
       await _speech.stop();
       if (!mounted || request != _voiceModeRequest) return;
-      final started = settings.mode == 's2s'
-          ? await _startS2SVoiceMode(settings)
-          : await _startPipelineVoiceMode(settings);
+
+      final started = await _startVoiceMode(settings);
       if (!mounted || request != _voiceModeRequest) {
-        if (settings.mode == 's2s') {
-          await _s2sVoice.stop();
-        } else {
-          await _duplexVoice.stop();
-        }
+        await _voiceSidecar.stop();
         return;
       }
       setState(() {
         _voiceMode = started;
-        if (!started) _activeS2SMode = false;
       });
     } finally {
       _whisperModelProgress = 0;
@@ -2207,196 +2302,131 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _startPipelineVoiceMode(DuplexVoiceSettings settings) async {
-    final modelConfigured =
-        settings.model.isNotEmpty &&
-        (settings.provider == 'cloud'
-            ? _cloudProviders.any(
-                (provider) =>
-                    provider.enabled &&
-                    provider.id == settings.cloudProviderId &&
-                    provider.models.contains(settings.model),
-              )
-            : _installedLocalVoiceModels().contains(settings.model) ||
-                  _multiServers.containsKey(settings.model));
-    if (!modelConfigured) {
-      _showBanner(AppLocalizations.of(context)!.voiceModelRequired);
-      return false;
-    }
-
-    await _s2sVoice.releaseModel();
-    return _duplexVoice.start(
-      settings: settings,
-      onTranscript: _queueDuplexTranscript,
+  Future<bool> _startVoiceMode(VoiceSettings settings) async {
+    return _voiceSidecar.start(
+      modelsDir: _modelsDir,
+      onTranscript: _queueVoiceTranscript,
       onInterruption: () {
         if (_isGenerating) _stopGeneration();
       },
       onStateChanged: () {
         if (mounted) setState(() {});
       },
-      onUnavailable: () {
-        if (mounted) {
-          _showBanner(AppLocalizations.of(context)!.duplexUnavailable);
-        }
-      },
       onError: (message) {
         if (mounted) _showBanner(message);
       },
-      onModelProgress: (progress) {
-        if (mounted) setState(() => _whisperModelProgress = progress);
-      },
-    );
-  }
-
-  Future<bool> _startS2SVoiceMode(DuplexVoiceSettings settings) async {
-    await _duplexVoice.releaseModels();
-    return _s2sVoice.start(
-      repo: settings.s2sModelRepo,
-      quantization: settings.s2sQuantization,
-      language: settings.recognitionLocale,
-      sensitivity: settings.sensitivity,
-      voice: settings.s2sVoice,
-      instructions: _activeAgent.systemPrompt,
-      onStateChanged: () {
+      onListeningChanged: (listening) {
         if (mounted) setState(() {});
       },
-      onUnavailable: () {
-        if (mounted) {
-          _showBanner(AppLocalizations.of(context)!.duplexUnavailable);
-        }
+      onSpeakingChanged: (speaking) {
+        if (mounted) setState(() {});
       },
-      onError: (message) {
-        if (mounted) _showBanner(message);
-      },
-      onUserTurnStarted: (_) => _appendS2SUserTurn(),
-      onUserTranscript: _updateS2SUserTranscript,
-      onAssistantTextDelta: _appendS2SAssistantText,
-      onAssistantTurnEnded: _finishS2SAssistantTurn,
-      onModelProgress: (progress) {
-        if (mounted) setState(() => _whisperModelProgress = progress);
-      },
+      whisperModel: settings.whisperModel,
+      ttsVoice: settings.ttsVoice,
+      ttsLang: settings.ttsLanguage,
+      vadThreshold:
+          settings.vadSensitivity * 0.02, // Convert 0.2-0.9 to 0.004-0.018
+      bargeInEnabled: settings.bargeInEnabled,
+      llmModel: settings.model,
+      systemPrompt:
+          'Tu es un assistant vocal. Réponds naturellement et brièvement.',
+      recognitionLanguage: settings.recognitionLanguage,
+      asrEngine: settings.asrEngine,
+      ttsEngine: settings.ttsEngine,
+      ttsSpeed: settings.ttsSpeed,
+      echoCancellation: settings.echoCancellation,
+      coreConfig: _coreConfig,
     );
   }
 
-  Future<void> _stopDuplexVoiceMode() async {
-    AppLogger.info('[Voice] Stopping voice mode (wasS2S=$_activeS2SMode)');
+  bool _voiceReasonerConfigured(VoiceSettings settings) {
+    if (settings.model.isEmpty) return false;
+    if (settings.provider == 'cloud') {
+      return _cloudProviders.any(
+        (provider) =>
+            provider.enabled &&
+            provider.id == settings.cloudProviderId &&
+            provider.models.contains(settings.model),
+      );
+    }
+    return _installedLocalVoiceModels().contains(settings.model) ||
+        _multiServers.containsKey(settings.model);
+  }
+
+  Future<void> _stopVoiceMode() async {
+    if (_voiceModeStopping) return;
+    _voiceModeStopping = true;
+    AppLogger.info('[Voice] Stopping voice mode');
     ++_voiceModeRequest;
-    final wasS2S = _activeS2SMode;
-    if (mounted) setState(() => _voiceMode = false);
-    _duplexTranscripts.clear();
-    AppLogger.info('[Voice] clearing transcripts done, stopping generation check');
     try {
       if (_isGenerating) {
-        AppLogger.info('[Voice] stopping generation');
         _stopGeneration();
       }
-      if (wasS2S) {
-        AppLogger.info('[Voice] calling s2s stop');
-        await _s2sVoice.stop();
-      } else {
-        AppLogger.info('[Voice] calling duplex stop');
-        await _duplexVoice.stop();
+      if (_voiceSidecar.isEnabled) {
+        await _voiceSidecar.stop();
       }
+      final activeSend = _activeSend;
+      if (activeSend != null) await activeSend;
     } catch (e) {
       AppLogger.error('[Voice] Stop failed: $e');
+    } finally {
+      _voiceTranscripts.clear();
+      if (mounted) setState(() => _voiceMode = false);
+      _voiceModeStopping = false;
     }
-    _activeS2SMode = false;
     AppLogger.info('[Voice] Voice mode stopped');
   }
 
-  void _appendS2SUserTurn() {
-    if (!mounted) return;
-    _activeS2SAssistantIndex = null;
-    _pendingS2SUserIndex = _messages.length;
-    _messages.add(
-      ChatMessage(
-        isUser: true,
-        text: AppLocalizations.of(context)!.voiceMessage,
-      ),
-    );
-    setState(() {});
-    _scrollToBottom();
-    _saveChats();
-  }
-
-  void _updateS2SUserTranscript(String transcript) {
-    if (!mounted || transcript.trim().isEmpty) return;
-    final index = _pendingS2SUserIndex;
-    if (index == null ||
-        index >= _messages.length ||
-        !_messages[index].isUser) {
-      _appendS2SUserTurn();
-    }
-    final target = _pendingS2SUserIndex;
-    if (target == null || target >= _messages.length) return;
-    _messages[target] = ChatMessage(isUser: true, text: transcript.trim());
-    setState(() {});
-    _persistS2SMessage('user', transcript.trim());
-    _saveChats();
-  }
-
-  void _appendS2SAssistantText(String delta) {
-    if (!mounted || delta.isEmpty) return;
-    var index = _activeS2SAssistantIndex;
-    if (index == null || index >= _messages.length || _messages[index].isUser) {
-      index = _messages.length;
-      _activeS2SAssistantIndex = index;
-      _messages.add(ChatMessage(isUser: false, text: ''));
-    }
-    _messages[index] = ChatMessage(
-      isUser: false,
-      text: _messages[index].text + delta,
-    );
-    setState(() {});
-    _scrollToBottom();
-  }
-
-  void _finishS2SAssistantTurn() {
-    final index = _activeS2SAssistantIndex;
-    if (index != null && index < _messages.length) {
-      final text = _messages[index].text;
-      if (text.isNotEmpty) {
-        _persistS2SMessage('assistant', text);
-        _saveChats();
-      }
-    }
-    _pendingS2SUserIndex = null;
-    _activeS2SAssistantIndex = null;
-  }
-
-  void _persistS2SMessage(String role, String content) {
-    unawaited(() async {
-      try {
-        await DatabaseService.instance.upsertMessage(
-          chatId: _currentChat.toString(),
-          role: role,
-          content: content,
-        );
-      } catch (error) {
-        AppLogger.error('save S2S $role message failed: $error');
-      }
-    }());
-  }
-
-  void _queueDuplexTranscript(String text) {
+  void _queueVoiceTranscript(String text) {
     final transcript = text.trim();
     if (transcript.isEmpty || !_voiceMode) return;
-    _duplexTranscripts.add(transcript);
-    if (_processingDuplexTranscripts) return;
-    unawaited(_processDuplexTranscripts());
+
+    // Detect voice stop commands
+    final lower = transcript.toLowerCase();
+    const stopCommands = [
+      'stop',
+      'arrête',
+      'arrêt',
+      'arrêtes',
+      'silence',
+      'tais-toi',
+      'tais toi',
+      'coupe',
+      'stoppe',
+      'attends',
+      'attendez',
+      'pause',
+    ];
+    for (final cmd in stopCommands) {
+      if (lower == cmd ||
+          lower.startsWith('$cmd ') ||
+          lower.contains(' $cmd')) {
+        AppLogger.info('[Voice] Stop command detected: $transcript');
+        _voiceSpokenBuffer = '';
+        _resetVoiceSpeak();
+        if (_isGenerating) _stopGeneration();
+        unawaited(_voiceSidecar.interrupt());
+        _voiceTranscripts.clear();
+        return;
+      }
+    }
+
+    _voiceTranscripts.add(transcript);
+    if (_processingVoiceTranscripts) return;
+    unawaited(_processVoiceTranscripts());
   }
 
-  Future<void> _processDuplexTranscripts() async {
-    _processingDuplexTranscripts = true;
+  Future<void> _processVoiceTranscripts() async {
+    _processingVoiceTranscripts = true;
     try {
-      while (_duplexTranscripts.isNotEmpty && _voiceMode && mounted) {
+      while (_voiceTranscripts.isNotEmpty && _voiceMode && mounted) {
         final activeSend = _activeSend;
         if (activeSend != null) {
           if (_isGenerating) _stopGeneration();
           await activeSend;
         }
         if (!_voiceMode || !mounted) break;
-        final transcript = _duplexTranscripts.removeAt(0);
+        final transcript = _voiceTranscripts.removeAt(0);
         _textController.value = TextEditingValue(
           text: transcript,
           selection: TextSelection.collapsed(offset: transcript.length),
@@ -2404,14 +2434,103 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         await _sendMessage(voiceTurn: true);
       }
     } finally {
-      _processingDuplexTranscripts = false;
-      if (_duplexTranscripts.isNotEmpty && _voiceMode && mounted) {
-        unawaited(_processDuplexTranscripts());
+      _processingVoiceTranscripts = false;
+      if (_voiceTranscripts.isNotEmpty && _voiceMode && mounted) {
+        unawaited(_processVoiceTranscripts());
       }
     }
   }
 
+  Future<void> _speakVoiceReply(String text) async {
+    if (!_voiceMode || text.trim().isEmpty) return;
+    try {
+      await _voiceSidecar.speak(text);
+    } catch (error) {
+      AppLogger.error('voice reply output failed: $error');
+      if (mounted) _showBanner(error.toString());
+    }
+  }
+
+  void _flushVoiceBuffer(String buffer, ValueChanged<String> setRemaining) {
+    final tc = buffer.indexOf('<tool_call');
+    final fence = buffer.indexOf('```tool');
+    var cut = tc;
+    if (cut < 0 || (fence >= 0 && fence < cut)) cut = fence;
+    if (cut >= 0) {
+      buffer = buffer.substring(0, cut);
+      if (buffer.trim().isEmpty) {
+        setRemaining('');
+        return;
+      }
+    }
+    if (buffer.trim().isEmpty) return;
+    final sentenceMatch = RegExp(r'^(.+?[.!?])\s+').firstMatch(buffer);
+    if (sentenceMatch != null) {
+      final sentence = sentenceMatch.group(1)!.trim();
+      if (sentence.isNotEmpty) {
+        AppLogger.info(
+          '[Voice] TTS flush sentence: ${sentence.substring(0, sentence.length > 30 ? 30 : sentence.length)}...',
+        );
+        _enqueueVoiceSpeak(sentence);
+      }
+      setRemaining(buffer.substring(sentenceMatch.end));
+      return;
+    }
+    if (buffer.length > 40) {
+      final lastSpace = buffer.lastIndexOf(' ');
+      if (lastSpace > 15) {
+        final chunk = buffer.substring(0, lastSpace).trim();
+        if (chunk.isNotEmpty) {
+          AppLogger.info(
+            '[Voice] TTS flush chunk: ${chunk.substring(0, chunk.length > 30 ? 30 : chunk.length)}...',
+          );
+          _enqueueVoiceSpeak(chunk);
+        }
+        setRemaining(buffer.substring(lastSpace + 1));
+        return;
+      }
+    }
+    setRemaining(buffer);
+  }
+
+  /// Met un segment en file de lecture. Un worker unique l'enchaîne et révèle
+  /// le texte dans le chat au rythme de l'audio (synchro texte/voix).
+  void _enqueueVoiceSpeak(String text) {
+    final t = text.trim();
+    if (t.isEmpty) return;
+    _voiceSpeakQueue.add(t);
+    if (!_voiceWorkerRunning) unawaited(_runVoiceWorker());
+  }
+
+  void _resetVoiceSpeak() {
+    _voiceSpeakQueue.clear();
+    _voiceRevealed = '';
+    _voiceModelIndex = -1;
+    _voiceSpokenBuffer = '';
+  }
+
+  Future<void> _runVoiceWorker() async {
+    _voiceWorkerRunning = true;
+    try {
+      while (_voiceSpeakQueue.isNotEmpty && _voiceMode && !_cancelRequested) {
+        final seg = _voiceSpeakQueue.removeAt(0);
+        await _voiceSidecar.speak(seg);
+        if (!_voiceMode || _cancelRequested) break;
+        _voiceRevealed = _voiceRevealed.isEmpty ? seg : '$_voiceRevealed $seg';
+        final mi = _voiceModelIndex;
+        if (mi >= 0 && mi < _messages.length && mounted) {
+          _messages[mi] = ChatMessage(isUser: false, text: _voiceRevealed);
+          setState(() {});
+          _scrollToBottom();
+        }
+      }
+    } finally {
+      _voiceWorkerRunning = false;
+    }
+  }
+
   Future<void> _sendMessage({bool voiceTurn = false}) {
+    voiceTurn = voiceTurn || _voiceMode;
     final operation = _sendMessageImpl(voiceTurn: voiceTurn);
     late final Future<void> tracked;
     tracked = operation.whenComplete(() {
@@ -2421,17 +2540,82 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return tracked;
   }
 
+  /// Indique si l'orchestrateur LFM3-Omni-2B est chargé.
+  bool _orchestratorLoaded() {
+    try {
+      final s = auraOrchestrator?.statusJson() ?? '';
+      return s.contains('"loaded":true') || s.contains('"loaded": true');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Envoie un message via l'orchestrateur LFM3-Omni-2B (tool calling).
+  Future<void> _sendViaOrchestrator(
+    ModelOrchestrator orch,
+    String text, {
+    bool voiceTurn = false,
+  }) async {
+    setState(() => _messages.add(ChatMessage(isUser: true, text: text)));
+    try {
+      await DatabaseService.instance.upsertMessage(
+        chatId: _currentChat.toString(),
+        role: 'user',
+        content: text,
+      );
+    } catch (e) {
+      AppLogger.error('upsert user message failed: $e');
+    }
+    _textController.clear();
+    _scrollToBottom();
+
+    final idx = _messages.length;
+    setState(() => _messages.add(ChatMessage(isUser: false, text: '')));
+    _scrollToBottom();
+    setState(() => _isGenerating = true);
+    try {
+      final reply = orch.queryWithTools(text);
+      _messages[idx] = ChatMessage(isUser: false, text: reply);
+      try {
+        await DatabaseService.instance.upsertMessage(
+          chatId: _currentChat.toString(),
+          role: 'assistant',
+          content: reply,
+        );
+      } catch (e) {
+        AppLogger.error('upsert assistant message failed: $e');
+      }
+    } catch (e) {
+      _messages[idx] = ChatMessage(isUser: false, text: 'Error: $e');
+      AppLogger.error('orchestrator send failed: $e');
+    } finally {
+      if (mounted) setState(() => _isGenerating = false);
+      _scrollToBottom();
+    }
+    // En mode vocal, synthèse vocale de la réponse (LFM3-Omni TTS + repli).
+    if (voiceTurn && _voiceMode) {
+      final reply = _messages[idx].text;
+      if (reply.isNotEmpty && !reply.startsWith('Error:')) {
+        unawaited(_voiceSidecar.speak(reply));
+      }
+    }
+  }
+
   Future<void> _sendMessageImpl({required bool voiceTurn}) async {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
-    var requestProvider = voiceTurn
-        ? _duplexVoiceSettings.provider
-        : _selectedProvider;
-    String? requestModel = voiceTurn
-        ? _duplexVoiceSettings.model
-        : _selectedModel;
+    if (!voiceTurn) _voiceSidecar.turns.beginTurn();
+
+    // Le chat est géré par LFM3-Omni-2B via llama-server.exe (modèle local
+    // sélectionné au démarrage). Les modèles locaux/cloud ne prennent jamais
+    // sa place : ils sont des spécialistes délégués via le tool calling.
+    // Le cerveau (modèle Core) est l'unique interlocuteur du chat : il est
+    // toujours local (llama-server). Le modèle sélectionné dans settings/core
+    // pilote donc directement le chat, pas un sélecteur de composer.
+    var requestProvider = voiceTurn ? _voiceSettings.provider : 'local';
+    String? requestModel = voiceTurn ? _voiceSettings.model : _coreModel;
     final requestCloudProviderId = voiceTurn
-        ? _duplexVoiceSettings.cloudProviderId
+        ? _voiceSettings.cloudProviderId
         : null;
     if (requestProvider != 'cloud') requestProvider = 'local';
     ToolRunner.resetCancel();
@@ -2476,6 +2660,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       List<ToolRun>? runs,
     }) async {
       var audioDeltaSent = false;
+      _voiceSpokenBuffer = '';
+      _voiceRevealed = '';
+      _voiceSpeakQueue.clear();
+      _voiceModelIndex = modelIndex;
       runs ??= <ToolRun>[];
       ToolRunner.resetCancel();
       if (!mounted) return;
@@ -2537,6 +2725,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 );
                 setState(() {});
                 _scrollToBottom();
+              }
+              if (_voiceMode && !_cancelRequested) {
+                _voiceSpokenBuffer += delta;
+                _flushVoiceBuffer(_voiceSpokenBuffer, (flushed) {
+                  _voiceSpokenBuffer = flushed;
+                });
               }
             },
           );
@@ -2805,16 +2999,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onDelta: (delta) {
               if (!mounted || _cancelRequested) return;
               if (modelIndex >= _messages.length) return;
-              _messages[modelIndex] = ChatMessage(
-                isUser: false,
-                text: _messages[modelIndex].text + delta,
-                toolRuns: runs,
-              );
-              setState(() {});
-              _scrollToBottom();
-              if (_voiceMode) {
-                audioDeltaSent = true;
-                _duplexVoice.addResponseDelta(delta);
+              if (!_voiceMode) {
+                _messages[modelIndex] = ChatMessage(
+                  isUser: false,
+                  text: _messages[modelIndex].text + delta,
+                  toolRuns: runs,
+                );
+                setState(() {});
+                _scrollToBottom();
+              }
+              if (_voiceMode && !_cancelRequested) {
+                _voiceSpokenBuffer += delta;
+                _flushVoiceBuffer(_voiceSpokenBuffer, (flushed) {
+                  _voiceSpokenBuffer = flushed;
+                  audioDeltaSent = true;
+                });
               }
             },
           );
@@ -2853,6 +3052,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               : '\n\n```\n${o.length > 1500 ? o.substring(0, 1500) + '…' : o}\n```';
           finalText = '$label. Voir la sortie ci-dessus.$tail';
         }
+        // Le texte final fait autorité : le worker cesse de révéler le texte.
+        _voiceModelIndex = -1;
+        if (_voiceMode) {
+          final rem = _voiceSpokenBuffer;
+          _voiceSpokenBuffer = '';
+          if (rem.trim().isNotEmpty) _enqueueVoiceSpeak(rem);
+        }
         _messages[modelIndex] = ChatMessage(
           isUser: false,
           text: finalText,
@@ -2864,9 +3070,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           role: 'assistant',
           content: finalText,
         );
-        if (_voiceMode && finalText.trim().isNotEmpty) {
-          if (!audioDeltaSent) _duplexVoice.addResponseText(finalText);
-          await _duplexVoice.finishResponse();
+        if (_voiceMode) {
+          // Le worker lit la file ; si rien n'a été lu, on lit le texte complet.
+          if (_voiceSpeakQueue.isEmpty &&
+              _voiceRevealed.isEmpty &&
+              !_voiceWorkerRunning) {
+            await _speakVoiceReply(finalText);
+          }
+        } else if (_voiceSpokenBuffer.trim().isNotEmpty) {
+          await _speakVoiceReply(_voiceSpokenBuffer);
+        } else if (!audioDeltaSent) {
+          await _speakVoiceReply(finalText);
         }
       }
       setState(() {});
@@ -3052,6 +3266,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       idleMinutes: int.tryParse(_idleMinutes) ?? 5,
       gpuVendor: _gpuVendor,
       serverId: meta.id,
+      keepAlive: _isOrchestratorModel(requestModel),
     );
     newServer.fixedPort = meta.port;
     _multiServers[requestModel] = newServer;
@@ -3090,6 +3305,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       setState(() => _isGenerating = false);
       return;
     }
+
     try {
       await streamInto(LlamaBackend(newServer));
     } catch (e) {
@@ -3101,6 +3317,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _saveChats();
     _savePrefs();
   }
+
+  bool _isOrchestratorModel(String? model) =>
+      model?.toLowerCase() == _coreModel.toLowerCase();
 
   Future<ChatBackend?> _resolveBackend({
     String? provider,
@@ -3152,10 +3371,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       role: 'assistant',
       content: agg,
     );
-    if (_voiceMode && agg.trim().isNotEmpty) {
-      _duplexVoice.addResponseText(agg);
-      await _duplexVoice.finishResponse();
-    }
+    await _speakVoiceReply(agg);
   }
 
   Future<List<Map<String, dynamic>>> _nativeToolSchemas() async {
@@ -3164,6 +3380,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     for (final e in all) {
       if (!e.enabled || e.kind != ExtensionKind.tool) continue;
       out.add(_toolSchema(e.id, e.description, e.config['parameters']));
+    }
+    final delegates = _delegateModels();
+    if (delegates.isNotEmpty) {
+      out.add({
+        'type': 'function',
+        'function': {
+          'name': 'tool_delegate',
+          'description':
+              'Délègue une sous-tâche à un autre modèle (local ou cloud) et renvoie sa réponse. Modèles disponibles : ${delegates.join(', ')}.',
+          'parameters': {
+            'type': 'object',
+            'properties': {
+              'model': {'type': 'string', 'enum': delegates},
+              'prompt': {'type': 'string'},
+            },
+            'required': ['model', 'prompt'],
+            'additionalProperties': false,
+          },
+        },
+      });
     }
     // Outils MCP (schémas d'entrée déclarés par le serveur).
     final mcpServers = all
@@ -3270,6 +3506,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       isCancelled: () => _cancelRequested || !mounted,
       isEnabled: (name) async {
         if (!advertised.contains(name)) return false;
+        if (name == 'tool_delegate') return true;
         final extensions = await ExtensionStore.load();
         final mcp = ToolRunner.parseMcpName(name);
         return extensions.any(
@@ -3338,13 +3575,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         onDelta: (d) {
           if (!mounted || _cancelRequested) return;
           if (modelIndex >= _messages.length) return;
-          _messages[modelIndex] = ChatMessage(
-            isUser: false,
-            text: _messages[modelIndex].text + d,
-            toolRuns: List.of(runs),
-          );
-          setState(() {});
-          _scrollToBottom();
+          if (!_voiceMode) {
+            _messages[modelIndex] = ChatMessage(
+              isUser: false,
+              text: _messages[modelIndex].text + d,
+              toolRuns: List.of(runs),
+            );
+            setState(() {});
+            _scrollToBottom();
+          }
+          if (_voiceMode && !_cancelRequested) {
+            _voiceSpokenBuffer += d;
+            _flushVoiceBuffer(_voiceSpokenBuffer, (flushed) {
+              _voiceSpokenBuffer = flushed;
+            });
+          }
         },
       );
       if (_cancelRequested || !mounted) return;
@@ -3379,10 +3624,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         } catch (e) {
           AppLogger.error('upsert assistant message failed: $e');
         }
-        if (_voiceMode && text.trim().isNotEmpty) {
-          _duplexVoice.addResponseText(text);
-          await _duplexVoice.finishResponse();
-        }
+        await _speakVoiceReply(text);
         return;
       }
       if (modelIndex < _messages.length &&
@@ -3472,6 +3714,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _stopGeneration() {
     _cancelRequested = true;
+    _resetVoiceSpeak();
+    _voiceSidecar.emitCancelled();
     ToolRunner.cancelAll();
     _cloudBackend?.cancel();
     for (final c in _mcpClients.values) {
@@ -4015,11 +4259,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _sensitiveBrowserReason(String toolName, Map<String, String> args) =>
       BrowserActionPolicy.reason(toolName, args);
 
+  List<String> _delegateModels() {
+    final out = <String>[];
+    for (final p in _cloudProviders) {
+      if (p.enabled) out.addAll(p.models);
+    }
+    for (final e in _multiServers.entries) {
+      if (e.value.isRunning && !_isOrchestratorModel(e.key)) out.add(e.key);
+    }
+    return out.toSet().toList();
+  }
+
+  Future<ToolResult> _delegateToModel(Map<String, String> args) async {
+    final model = args['model'] ?? '';
+    final prompt = args['prompt'] ?? '';
+    if (model.isEmpty || prompt.isEmpty) {
+      return ToolResult(false, 'model et prompt requis');
+    }
+    final isCloud = _cloudProviders.any(
+      (p) => p.enabled && p.models.contains(model),
+    );
+    final backend = await _resolveBackend(
+      provider: isCloud ? 'cloud' : 'local',
+      model: model,
+    );
+    if (backend == null) return ToolResult(false, 'Modèle indisponible: $model');
+    try {
+      final res = await backend.generate(
+        prompt,
+        maxTokens: int.tryParse(_maxTokens) ?? 512,
+        reasoning: _reasoningEnabled,
+      );
+      return ToolResult(true, res);
+    } catch (e) {
+      return ToolResult(false, 'Délégation échouée: $e');
+    }
+  }
+
   Future<ToolResult> _executeToolCall(
     String name,
     Map<String, String> args, {
     Map<String, dynamic>? typedArgs,
   }) async {
+    if (name == 'tool_delegate') return _delegateToModel(args);
     final mcp = ToolRunner.parseMcpName(name);
     if (mcp != null) {
       final client = _mcpClients[mcp.serverId];
@@ -4040,7 +4322,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final downloads = _downloads;
     final appearance =
         AppearanceScope.of(context) ?? const AppearanceSettings();
-    final ttsVoices = await _duplexVoice.availableVoices();
     if (!mounted) return;
     showDialog(
       context: context,
@@ -4074,20 +4355,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         onExport: _exportChats,
         onImport: _importChats,
         onShowToolHistory: _showToolHistory,
-        voiceSettings: _duplexVoiceSettings,
+        voiceSettings: _voiceSettings,
         localVoiceModels: _installedLocalVoiceModels(),
         cloudProviders: _cloudProviders,
-        desktopAudioRuntimeAvailable: isDesktop,
-        ttsVoices: ttsVoices,
-        onVoiceSettingsChanged: _saveDuplexVoiceSettings,
-        loadedAsrModel: _duplexVoice.loadedAsrKey,
-        loadedS2SModel: _s2sVoice.loadedModel,
-        onPrepareAsrModel: _prepareDuplexAsrModel,
-        onPrepareS2SModel: _prepareS2SModel,
-        listS2SModels: _listS2SModels,
-        onDeleteS2SModel: _deleteS2SModel,
-        listAsrEngines: _listAsrEngines,
-        onDeleteAsrEngine: _deleteAsrEngine,
+        onVoiceSettingsChanged: _saveVoiceSettings,
+        onPrepareModel: _prepareVoiceModel,
+        onTestTtsVoice: _testTtsVoice,
+        onDownloadKokoro: _downloadKokoro,
+        selectedModel: _coreModel,
+        onModelChanged: _onCoreModelChanged,
+        coreConfig: _coreConfig,
+        onCoreConfigChanged: (value) {
+          setState(() => _coreConfig = value);
+          _savePrefs();
+        },
       ),
     ).then((_) {
       _reloadCloudProviders();
@@ -4095,135 +4376,229 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  /// Liste les modèles S2S téléchargés (fichiers `s2s-*.gguf` du dossier voice).
-  List<Map<String, dynamic>> _listS2SModels() {
-    try {
-      final dir = Directory(
-        '$_modelsDir${Platform.pathSeparator}voice',
+  /// Change le modèle Core (cerveau/orchestrateur), le persiste et recharge
+  /// l'orchestrateur natif avec le nouveau modèle.
+  Future<void> _onCoreModelChanged(String? value) async {
+    if (value == null || value.isEmpty || value == _coreModel) return;
+    final previous = _coreModel;
+
+    // 1. Tue l'ancien serveur du cerveau (libère la VRAM) et marque l'état.
+    final prevServer = _multiServers.remove(previous);
+    if (prevServer != null) {
+      try {
+        await prevServer.kill();
+      } catch (e) {
+        AppLogger.error('kill previous core server failed: $e');
+      }
+    }
+    _loadedModels.remove(previous);
+    _multiStatus[previous] = 'Stopped';
+
+    // 2. Sélectionne le nouveau cerveau.
+    setState(() {
+      _coreModel = value;
+      _selectedProvider = 'local';
+      _selectedModel = value;
+    });
+    if (!_serverMeta.containsKey(value)) {
+      _serverMeta[value] = _ServerMeta(
+        id: _nextServerId++,
+        port: 64100 + _nextServerId * 7,
+        model: value,
+        mmproj: value.toLowerCase() == 'lfm3-omni.gguf'
+            ? '$_modelsDir${Platform.pathSeparator}lfm3-omni-mmproj.gguf'
+            : DownloadManager.instance.mmprojFor(value),
       );
-      if (!dir.existsSync()) return const [];
-      final catalog = _voiceModelsCatalog();
-      final result = <Map<String, dynamic>>[];
-      for (final file in dir.listSync().whereType<File>()) {
-        final name = file.path.split(Platform.pathSeparator).last;
-        final lower = name.toLowerCase();
-        if (lower.startsWith('mmproj-')) continue;
-        if (!lower.startsWith('s2s-') || !lower.endsWith('.gguf')) {
-          continue;
-        }
-        final id = name.substring(0, name.length - '.gguf'.length);
-        final info = catalog.firstWhere(
-          (m) => m['id'] == id,
-          orElse: () => <String, dynamic>{},
-        );
-        int size = 0;
-        try {
-          size = file.lengthSync();
-        } catch (_) {}
-        result.add({
-          'id': id,
-          'name': info['name']?.toString() ?? id,
-          'path': file.path,
-          'size': size,
-          's2s_repo': info['s2s_repo']?.toString() ?? '',
-          's2s_quant': info['s2s_quant']?.toString() ?? '',
-        });
-      }
-      return result;
+    }
+    await _savePrefs();
+
+    // 3. Charge automatiquement le nouveau cerveau (llama-server).
+    final modelPath = '$_modelsDir${Platform.pathSeparator}$value';
+    if (!File(modelPath).existsSync()) {
+      _loadedModels.remove(value);
+      _multiStatus[value] = 'Stopped';
+      if (!mounted) return;
+      setState(() {});
+      _showBanner(
+        'Cerveau $value sélectionné mais fichier absent — téléchargez-le dans Modèles locaux.',
+      );
+      return;
+    }
+    final meta = _serverMeta[value]!;
+    setState(() => _multiStatus[value] = 'Loading...');
+    _showBanner('Chargement du cerveau $value...');
+    final server = LlamaServerProcess(
+      idleMinutes: int.tryParse(_idleMinutes) ?? 5,
+      gpuVendor: _gpuVendor,
+      serverId: meta.id,
+      keepAlive: _isOrchestratorModel(value),
+    );
+    server.fixedPort = meta.port;
+    _multiServers[value] = server;
+    try {
+      await server.start(modelPath, mmprojPath: meta.mmproj, port: meta.port);
+      if (!mounted) return;
+      _loadedModels.add(value);
+      _serverMeta[value] = _ServerMeta(
+        id: meta.id,
+        port: meta.port,
+        model: meta.model,
+        mmproj: meta.mmproj,
+        pid: server.pid,
+      );
+      _multiStatus[value] = 'Ready (VRAM)';
+      ModelMetricsStore.record(model: value, kind: 'local', available: true);
+      await _savePrefs();
+      AppLogger.info('Core brain $value loaded (previous $previous killed)');
+      if (!mounted) return;
+      setState(() {});
+      _showBanner('Cerveau actif : $value');
     } catch (e) {
-      AppLogger.error('list S2S models failed: $e');
-      return const [];
+      _multiServers.remove(value);
+      _loadedModels.remove(value);
+      _multiStatus[value] = 'Error: $e';
+      AppLogger.error('core brain load failed: $e');
+      if (!mounted) return;
+      setState(() {});
+      _showBanner('Échec du chargement du cerveau $value : $e');
     }
   }
 
-  /// Supprime un fichier de modèle S2S téléchargé (et son mmproj associé).
-  Future<void> _deleteS2SModel(String path) async {
+  /// Teste une voix TTS en synthétisant un court échantillon via le sidecar.
+  Future<void> _testTtsVoice(String model, String voice, String lang) async {
     try {
-      final file = File(path);
-      if (await file.exists()) {
-        await file.delete();
-        AppLogger.info('Deleted S2S model: $path');
-        _showBanner('Modèle S2S supprimé');
-      }
-      // Supprime aussi le mmproj correspondant (mmproj-<id>.gguf)
-      final name = path.split(Platform.pathSeparator).last;
-      if (name.endsWith('.gguf')) {
-        final id = name.substring(0, name.length - '.gguf'.length);
-        final mmproj = File(
-          '${file.parent.path}${Platform.pathSeparator}mmproj-$id.gguf',
+      AppLogger.info(
+        '[TTS] Testing voice via sidecar: voice=$voice, lang=$lang',
+      );
+
+      // Start sidecar if not already running or starting
+      final wasRunning = _voiceSidecar.isEnabled;
+      if (!wasRunning) {
+        final started = await _voiceSidecar.start(
+          modelsDir: _modelsDir,
+          onTranscript: (_) {},
+          onInterruption: () {},
+          onStateChanged: () {},
+          onError: (e) => AppLogger.error('[TTS] sidecar error: $e'),
+          whisperModel: _voiceSettings.whisperModel,
+          ttsVoice: voice,
+          ttsLang: lang,
+          ttsEngine: _voiceSettings.ttsEngine,
+          ttsSpeed: _voiceSettings.ttsSpeed,
+          vadThreshold: _voiceSettings.vadSensitivity * 0.02,
+          bargeInEnabled: false,
+          llmModel: _voiceSettings.model,
+          coreConfig: _coreConfig,
         );
-        if (await mmproj.exists()) {
-          await mmproj.delete();
-          AppLogger.info('Deleted S2S mmproj: ${mmproj.path}');
+        if (!started) {
+          // Sidecar is still starting, wait for it
+          AppLogger.info('[TTS] Sidecar starting, waiting...');
+          await Future.delayed(const Duration(seconds: 8));
         }
       }
-      if (mounted) setState(() {});
+
+      // Update config for the test voice
+      await _voiceSidecar.updateConfig(ttsVoice: voice, ttsLang: lang);
+
+      // Give a moment for config to apply
+      await Future.delayed(const Duration(milliseconds: 500));
+
+      // Send test text
+      await _voiceSidecar.speak('Bonjour, voici un test de la voix.');
+
+      // Wait for TTS to finish
+      await Future.delayed(const Duration(seconds: 6));
+
+      // Stop sidecar if we started it (and voice mode is off)
+      if (!wasRunning && !_voiceMode) {
+        await _voiceSidecar.stop();
+      }
     } catch (e) {
-      AppLogger.error('delete S2S model failed: $e');
-      _showBanner('Échec de suppression: $e');
+      AppLogger.error('[TTS] test voice failed: $e');
+      _showBanner('Test voix échoué: $e');
     }
   }
 
-  /// Liste les moteurs de reconnaissance vocale téléchargés
-  /// (Whisper `ggml-*.bin` et Fluid Speech Pro `fluid-speech-pro-*.gguf`).
-  List<Map<String, dynamic>> _listAsrEngines() {
+  /// Télécharge les fichiers Kokoro TTS pour la langue donnée.
+  Future<void> _downloadKokoro(
+    String lang,
+    ValueChanged<double> onProgress,
+  ) async {
     try {
-      final dir = Directory('$_modelsDir${Platform.pathSeparator}voice');
-      if (!dir.existsSync()) return const [];
-      final catalog = _voiceModelsCatalog();
-      final result = <Map<String, dynamic>>[];
-      for (final file in dir.listSync().whereType<File>()) {
-        final name = file.path.split(Platform.pathSeparator).last;
-        final lower = name.toLowerCase();
-        String id;
-        String type;
-        if (lower.startsWith('ggml-') && lower.endsWith('.bin')) {
-          id = name.substring('ggml-'.length, name.length - '.bin'.length);
-          type = 'whisper';
-        } else if (lower.startsWith('fluid-speech-pro') &&
-            lower.endsWith('.gguf')) {
-          id = name.substring(0, name.length - '.gguf'.length);
-          type = 'fluidSpeech';
-        } else {
-          continue;
-        }
-        final catalogId = type == 'whisper' ? 'whisper-$id' : id;
-        final info = catalog.firstWhere(
-          (m) => m['id'] == catalogId,
-          orElse: () => <String, dynamic>{},
-        );
-        int size = 0;
-        try {
-          size = file.lengthSync();
-        } catch (_) {}
-        result.add({
-          'id': id,
-          'type': type,
-          'name': info['name']?.toString() ?? id,
-          'path': file.path,
-          'size': size,
-        });
+      AppLogger.info('[Kokoro] Downloading for language: $lang');
+
+      final kokoroDir =
+          '$_modelsDir${Platform.pathSeparator}voice${Platform.pathSeparator}kokoro';
+      final dir = Directory(kokoroDir);
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
       }
-      return result;
+
+      // Kokoro model files (same for all languages, voices are embedded)
+      final modelUrl =
+          'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx';
+      final voicesUrl =
+          'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin';
+
+      final modelFile = File(
+        '$kokoroDir${Platform.pathSeparator}kokoro-v1.0.onnx',
+      );
+      final voicesFile = File(
+        '$kokoroDir${Platform.pathSeparator}voices-v1.0.bin',
+      );
+
+      // Download model if not exists
+      if (!modelFile.existsSync()) {
+        AppLogger.info('[Kokoro] Downloading kokoro-v1.0.onnx...');
+        await _downloadFile(modelUrl, modelFile, (p) => onProgress(p * 0.7));
+      } else {
+        onProgress(0.7);
+      }
+
+      // Download voices if not exists
+      if (!voicesFile.existsSync()) {
+        AppLogger.info('[Kokoro] Downloading voices-v1.0.bin...');
+        await _downloadFile(
+          voicesUrl,
+          voicesFile,
+          (p) => onProgress(0.7 + p * 0.3),
+        );
+      } else {
+        onProgress(1.0);
+      }
+
+      AppLogger.info('[Kokoro] Download complete for $lang');
+      _showBanner('Kokoro TTS téléchargé pour $lang');
     } catch (e) {
-      AppLogger.error('list ASR engines failed: $e');
-      return const [];
+      AppLogger.error('[Kokoro] Download failed: $e');
+      _showBanner('Échec téléchargement Kokoro: $e');
     }
   }
 
-  /// Supprime un fichier de moteur de reconnaissance vocale téléchargé.
-  Future<void> _deleteAsrEngine(String path) async {
+  Future<void> _downloadFile(
+    String url,
+    File file,
+    ValueChanged<double> onProgress,
+  ) async {
+    final client = HttpClient();
     try {
-      final file = File(path);
-      if (await file.exists()) {
-        await file.delete();
-        AppLogger.info('Deleted ASR engine: $path');
-        _showBanner('Moteur de reconnaissance supprimé');
-      }
-      if (mounted) setState(() {});
-    } catch (e) {
-      AppLogger.error('delete ASR engine failed: $e');
-      _showBanner('Échec de suppression: $e');
+      final request = await client.getUrl(Uri.parse(url));
+      final response = await request.close();
+
+      final contentLength = response.contentLength;
+      int downloaded = 0;
+
+      final sink = file.openWrite();
+      await response.forEach((chunk) {
+        sink.add(chunk);
+        downloaded += chunk.length;
+        if (contentLength > 0) {
+          onProgress(downloaded / contentLength);
+        }
+      });
+      await sink.close();
+    } finally {
+      client.close();
     }
   }
 
@@ -4243,29 +4618,56 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _saveDuplexVoiceSettings(DuplexVoiceSettings settings) async {
-    setState(() => _duplexVoiceSettings = settings);
+  /// Sauvegarde les paramètres vocaux.
+  Future<void> _saveVoiceSettings(VoiceSettings settings) async {
+    setState(() => _voiceSettings = settings);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'duplex_voice_settings',
-      jsonEncode(settings.toJson()),
-    );
+    await prefs.setString('voice_settings', jsonEncode(settings.toJson()));
+    // Applique à chaud les changements de voix/langue/vitesse au sidecar actif.
+    if (_voiceSidecar.isEnabled) {
+      try {
+        await _voiceSidecar.updateConfig(
+          ttsVoice: settings.ttsVoice,
+          ttsLang: settings.ttsLanguage,
+          ttsSpeed: settings.ttsSpeed,
+          vadThreshold: settings.vadSensitivity * 0.02,
+          bargeInEnabled: settings.bargeInEnabled,
+        );
+      } catch (e) {
+        AppLogger.error('voice sidecar updateConfig failed: $e');
+      }
+    }
   }
 
-  Future<void> _prepareDuplexAsrModel(
-    String engine,
-    String modelId,
+  /// Prépare le modèle de raisonnement/orchestrateur vocal.
+  Future<void> _prepareVoiceModel(
+    String whisperModel,
+    String device,
+    String computeType,
     ValueChanged<double> onProgress,
   ) async {
-    if (_voiceMode) await _stopDuplexVoiceMode();
+    if (_voiceMode) await _stopVoiceMode();
     if (!mounted) return;
-    await _s2sVoice.releaseModel();
     setState(() => _whisperModelProgress = 0);
 
-    final voiceCatalogId = engine == 'fluidSpeech'
-        ? 'fluid-speech-pro-q8_0'
-        : 'whisper-$modelId';
+    // Orchestrateur LFM3-Omni-2B : télécharge le GGUF + mmproj.
+    if (whisperModel == 'lfm3-omni') {
+      await _prepareOrchestratorModel(onProgress);
+      _whisperModelProgress = 1.0;
+      if (mounted) setState(() {});
+      return;
+    }
 
+    // Map dropdown model ID to catalog ID
+    const modelMap = {
+      'tiny': 'whisper-tiny-q5_1',
+      'base': 'whisper-base-q5_1',
+      'small': 'whisper-small-q5_1',
+      'medium': 'whisper-medium-q5_0',
+      'large-v3': 'whisper-large-v3-q5_0',
+      'large-v3-turbo': 'whisper-large-v3-turbo-q5_0',
+    };
+    final voiceCatalogId = modelMap[whisperModel] ?? 'whisper-$whisperModel';
     final voiceModels = _voiceModelsCatalog();
     final modelInfo = voiceModels.firstWhere(
       (m) => m['id'] == voiceCatalogId,
@@ -4273,146 +4675,96 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
 
     if (modelInfo.isEmpty) {
-      final err = 'Voice model not found in catalog: $voiceCatalogId';
-      AppLogger.error(err);
-      throw StateError(err);
+      // For faster-whisper, the sidecar downloads models automatically
+      // Just log and return success - the sidecar will handle it
+      AppLogger.info(
+        'Voice model will be downloaded by sidecar: $whisperModel',
+      );
+      _whisperModelProgress = 1.0;
+      if (mounted) setState(() {});
+      return;
     }
 
+    // Download if needed
     final filePath = await _ensureVoiceModelFile(modelInfo, onProgress);
-    final modelDir = '$_modelsDir${Platform.pathSeparator}voice';
-    _duplexVoice.setCustomModelDirectory(modelDir);
-    if (engine == 'fluidSpeech') {
-      _duplexVoice.setFluidSpeechModelPath(filePath);
-    } else {
-      _duplexVoice.setWhisperModelPath(filePath);
-    }
+    AppLogger.info('Voice model prepared successfully: $voiceCatalogId');
 
-    try {
-      await _duplexVoice.prepareModel(
-        engine,
-        modelId,
-        onProgress: (progress) {
-          if (!mounted) return;
-          setState(() => _whisperModelProgress = progress);
-          onProgress(progress);
-        },
-      );
-      AppLogger.info('Voice model prepared successfully: $voiceCatalogId');
-    } catch (e) {
-      AppLogger.error('prepare local ASR model failed: $e');
-      rethrow;
-    } finally {
-      _whisperModelProgress = 0;
-      if (mounted) setState(() {});
-    }
+    _whisperModelProgress = 0;
+    if (mounted) setState(() {});
   }
 
-  Future<void> _prepareS2SModel(
-    String repo,
-    String quantization,
+  /// Télécharge le modèle orchestrateur LFM3-Omni-2B (GGUF + mmproj) dans
+  /// `modelsDir` (racine) sous les noms attendus par l'orchestrateur Rust.
+  Future<void> _prepareOrchestratorModel(
     ValueChanged<double> onProgress,
   ) async {
-    if (_voiceMode) await _stopDuplexVoiceMode();
-    if (!mounted) return;
-    await _duplexVoice.releaseModels();
-    setState(() => _whisperModelProgress = 0);
-
-    final key = '$repo:$quantization';
-    final voiceModels = _voiceModelsCatalog();
-    final modelInfo = voiceModels.firstWhere(
-      (m) => m['s2s_repo'] == repo && m['s2s_quant'] == quantization,
-      orElse: () => <String, dynamic>{},
-    );
-
-    String? modelPath;
-    String? mmprojPath;
-    if (modelInfo.isNotEmpty && modelInfo['mmproj_url'] != null) {
-      // Téléchargement via DownloadManager (modèle + mmproj), skip si présent
-      AppLogger.info('Preparing S2S model (catalog): $key');
-      (modelPath, mmprojPath) = await _ensureS2SModelFiles(modelInfo, onProgress);
-      _s2sVoice.setCustomModelPath(modelPath);
-    } else {
-      // Modèle personnalisé hors catalogue : téléchargement direct par llama-server
-      AppLogger.info('S2S model not in catalog, using HuggingFace: $key');
-      _s2sVoice.setCustomModelPath(null);
+    final dir = _modelsDir;
+    if (dir.isEmpty) {
+      throw StateError('Aucun dossier de modèles configuré');
     }
+    final modelFile = File('$dir${Platform.pathSeparator}lfm3-omni.gguf');
+    final mmFile = File('$dir${Platform.pathSeparator}lfm3-omni-mmproj.gguf');
 
-    try {
-      await _s2sVoice.prepareModel(
-        repo: repo,
-        quantization: quantization,
-        onProgress: (progress) {
-          if (!mounted) return;
-          setState(() => _whisperModelProgress = progress);
-          onProgress(progress);
-        },
-        localModelPath: modelPath,
-        mmprojPath: mmprojPath,
-      );
-      AppLogger.info('S2S model prepared successfully: $key');
-    } catch (e) {
-      AppLogger.error('prepare S2S model failed: $e');
-      rethrow;
-    } finally {
-      _whisperModelProgress = 0;
-      if (mounted) setState(() {});
-    }
-  }
-
-  /// Télécharge le modèle S2S et son mmproj via DownloadManager (skip si présents)
-  /// et retourne (chemin_modèle, chemin_mmproj).
-  Future<(String, String)> _ensureS2SModelFiles(
-    Map<String, dynamic> modelInfo,
-    ValueChanged<double> onProgress,
-  ) async {
-    final id = modelInfo['id']?.toString() ?? '';
-    final name = modelInfo['name']?.toString() ?? id;
-    final modelUrl = modelInfo['download_url']?.toString() ?? '';
-    final mmprojUrl = modelInfo['mmproj_url']?.toString() ?? '';
-    final dir = '$_modelsDir${Platform.pathSeparator}voice';
-    final modelFile = File('$dir${Platform.pathSeparator}$id.gguf');
-    final mmprojId = 'mmproj-$id';
-    final mmprojFile = File('$dir${Platform.pathSeparator}$mmprojId.gguf');
+    const base =
+        'https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/main';
+    final catalog = <Map<String, dynamic>>[
+      {
+        'id': 'lfm3-omni-gguf',
+        'name': 'LFM3-Omni-2B (GGUF Q4_K_M)',
+        'download_url': '$base/LFM3-Omni-2B-Q4_K_M.gguf',
+        'extension': 'gguf',
+      },
+      {
+        'id': 'lfm3-omni-mmproj',
+        'name': 'LFM3-Omni-2B (mmproj)',
+        'download_url': '$base/mmproj-LFM3-Omni-2B-Q4_K_M.gguf',
+        'extension': 'gguf',
+      },
+    ];
 
     if (!await modelFile.exists()) {
-      AppLogger.info('Downloading S2S model: $id');
+      AppLogger.info('Downloading LFM3-Omni-2B GGUF -> ${modelFile.path}');
       _downloads.start(
-        id,
-        name,
+        'lfm3-omni-gguf',
+        'LFM3-Omni-2B (GGUF Q4_K_M)',
         context: context,
-        modelsDir: _modelsDir,
-        models: [
-          {'id': id, 'download_url': modelUrl},
-        ],
-        subdir: 'voice',
-        fileName: id,
+        modelsDir: dir,
+        models: catalog,
+        fileName: 'lfm3-omni',
         extension: 'gguf',
       );
-      final p = await _downloads.waitForDownload(id);
-      if (p == null) throw StateError('S2S model download failed: $id');
+      final p = await _downloads.waitForDownload('lfm3-omni-gguf');
+      if (p == null)
+        throw StateError('Téléchargement LFM3-Omni-2B annulé/échoué');
     }
     onProgress(0.5);
 
-    if (!await mmprojFile.exists() && mmprojUrl.isNotEmpty) {
-      AppLogger.info('Downloading S2S mmproj: $mmprojId');
+    if (!await mmFile.exists()) {
+      AppLogger.info('Downloading LFM3-Omni-2B mmproj -> ${mmFile.path}');
       _downloads.start(
-        mmprojId,
-        '$name (mmproj)',
+        'lfm3-omni-mmproj',
+        'LFM3-Omni-2B (mmproj)',
         context: context,
-        modelsDir: _modelsDir,
-        models: [
-          {'id': mmprojId, 'download_url': mmprojUrl},
-        ],
-        subdir: 'voice',
-        fileName: mmprojId,
+        modelsDir: dir,
+        models: catalog,
+        fileName: 'lfm3-omni-mmproj',
         extension: 'gguf',
-        hidden: true,
       );
-      final p = await _downloads.waitForDownload(mmprojId);
-      if (p == null) throw StateError('S2S mmproj download failed: $mmprojId');
+      final p = await _downloads.waitForDownload('lfm3-omni-mmproj');
+      if (p == null) throw StateError('Téléchargement mmproj annulé/échoué');
     }
-    onProgress(1);
-    return (modelFile.path, mmprojFile.path);
+    onProgress(1.0);
+
+    if (!await modelFile.exists() || !await mmFile.exists()) {
+      throw StateError('Fichiers LFM3-Omni-2B manquants après téléchargement');
+    }
+    // Recharge l'orchestrateur pour qu'il prenne en compte le modèle téléchargé.
+    try {
+      initAuraOrchestrator(dir);
+    } catch (e) {
+      AppLogger.error('Orchestrator reload failed: $e');
+    }
+    AppLogger.info('LFM3-Omni-2B orchestrator model ready: ${modelFile.path}');
   }
 
   /// Garantit la présence du fichier de modèle vocal (télécharge via le
@@ -4431,7 +4783,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final file = File('$dir${Platform.pathSeparator}$safeName.$extension');
 
     if (await file.exists()) {
-      AppLogger.info('Voice model already present, skipping download: ${file.path}');
+      AppLogger.info(
+        'Voice model already present, skipping download: ${file.path}',
+      );
       onProgress(1);
       return file.path;
     }
@@ -4470,26 +4824,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       (a) => a.id == _selectedAgent,
       orElse: () => _agents.first,
     );
-    final isCloud = _selectedProvider == 'cloud';
-    final cloudModels = <String>[];
-    for (final p in _cloudProviders) {
-      if (p.enabled) cloudModels.addAll(p.models);
-    }
-    final localModels = <String>{
-      ..._multiServers.keys.where((m) => _multiServers[m]?.isRunning == true),
-    };
-    final modelItems = isCloud ? cloudModels : localModels.toList();
-    final modelValue =
-        (_selectedModel != null && modelItems.contains(_selectedModel))
-        ? _selectedModel
-        : (modelItems.isNotEmpty ? modelItems.first : null);
-    if (_selectedModel == null && modelValue != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _selectedModel != null) return;
-        setState(() => _selectedModel = modelValue);
-        _savePrefs();
-      });
-    }
+    // Tout le chat est géré par l'orchestrateur LFM3-Omni-2B : plus de
+    // sélecteur de provider ni de modèle local/cloud ici.
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -4518,26 +4854,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         const SizedBox(width: 10),
         _buildChip(
-          tooltip: l.provider,
-          onTap: () => _showDropdownMenu(
-            l.provider,
-            _selectedProvider,
-            ['local', 'cloud'],
-            (value) {
-              setState(() {
-                _selectedProvider = value!;
-                _selectedModel = null;
-              });
-              _savePrefs();
-            },
-            const {},
-          ),
-          child: isCloud
-              ? Icon(Icons.cloud_outlined, size: 18, color: _white70)
-              : Icon(Icons.home_outlined, size: 18, color: _white70),
-        ),
-        const SizedBox(width: 10),
-        _buildChip(
           tooltip: 'Multi-agent',
           onTap: () {
             setState(() => _multiAgentEnabled = !_multiAgentEnabled);
@@ -4547,50 +4863,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _multiAgentEnabled ? Icons.group_work : Icons.groups_outlined,
             size: 18,
             color: _multiAgentEnabled ? _accent : _white70,
-          ),
-        ),
-        const SizedBox(width: 10),
-        _buildChip(
-          tooltip: l.model,
-          onTap: () => _showDropdownMenu(
-            l.model,
-            modelValue,
-            modelItems,
-            (value) {
-              setState(() {
-                _selectedModel = value;
-                _engineModelId = null;
-                if (_session != null) {
-                  auraSessionDispose(_session!);
-                  _session = null;
-                }
-                if (_engine != null) {
-                  auraEngineDispose(_engine!);
-                  _engine = null;
-                }
-              });
-              _savePrefs();
-            },
-            const {},
-            itemCaps: {
-              for (final m in modelItems) m: _capsForModel(m, isCloud),
-            },
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 190),
-                child: Text(
-                  modelValue ?? l.select,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 16, color: _text),
-                ),
-              ),
-              const SizedBox(width: 2),
-              Icon(Icons.keyboard_arrow_down, size: 16, color: _white70),
-            ],
           ),
         ),
       ],
@@ -4765,6 +5037,130 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       },
+    );
+  }
+}
+
+class _DebugCopyOverlay extends StatefulWidget {
+  const _DebugCopyOverlay();
+
+  @override
+  State<_DebugCopyOverlay> createState() => _DebugCopyOverlayState();
+}
+
+class _DebugCopyOverlayState extends State<_DebugCopyOverlay> {
+  bool _visible = false;
+  String _debugText = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDebugText();
+  }
+
+  Future<void> _loadDebugText() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final voice = prefs.getString('voice_settings') ?? '{}';
+      final lang = prefs.getString('lang') ?? 'fr';
+      final theme = prefs.getString('theme_profile') ?? '0';
+      if (mounted) {
+        setState(() {
+          _debugText =
+              '=== DEBUG SETTINGS ===\n'
+              'lang: $lang\n'
+              'theme: $theme\n'
+              'voice_settings: $voice\n'
+              '=== FIN ===';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _debugText = 'Erreur: $e');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      right: 8,
+      bottom: 80,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (_visible)
+            Container(
+              margin: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Debug - sélectionnez et copiez:',
+                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                  const SizedBox(height: 4),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: 300,
+                      maxHeight: 200,
+                    ),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        _debugText,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: _debugText));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Copié!')),
+                          );
+                        },
+                        child: const Text(
+                          'Tout copier',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _loadDebugText,
+                        child: const Text(
+                          'Rafraîchir',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          FloatingActionButton.small(
+            heroTag: 'debug_copy',
+            backgroundColor: _visible ? Colors.red : Colors.grey,
+            onPressed: () => setState(() => _visible = !_visible),
+            child: Icon(
+              _visible ? Icons.close : Icons.bug_report,
+              color: Colors.white,
+              size: 18,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

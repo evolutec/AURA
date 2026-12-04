@@ -176,4 +176,388 @@ Pointer<Void> auraEngineCreateFromPath(String path) {
   return engine;
 }
 
+// --- Orchestrator (LFM3-OMNI + spécialistes) --------------------------------
+
+typedef _AuraOrchestratorCreateC = Pointer<Void> Function();
+typedef _AuraOrchestratorCreateDart = Pointer<Void> Function();
+
+typedef _AuraOrchestratorFreeC = Void Function(Pointer<Void>);
+typedef _AuraOrchestratorFreeDart = void Function(Pointer<Void>);
+
+typedef _AuraOrchestratorLoadC = Int32 Function(Pointer<Void>, Pointer<Utf8>);
+typedef _AuraOrchestratorLoadDart = int Function(Pointer<Void>, Pointer<Utf8>);
+
+typedef _AuraOrchestratorRegisterC =
+    Int32 Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _AuraOrchestratorRegisterDart =
+    int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+
+typedef _AuraOrchestratorQueryC = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+typedef _AuraOrchestratorQueryDart = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+
+typedef _AuraOrchestratorQueryDelegatedC = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+typedef _AuraOrchestratorQueryDelegatedDart = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+
+typedef _AuraOrchestratorInterruptC = Void Function(Pointer<Void>);
+typedef _AuraOrchestratorInterruptDart = void Function(Pointer<Void>);
+
+typedef _AuraOrchestratorStatusC = Pointer<Utf8> Function(Pointer<Void>);
+typedef _AuraOrchestratorStatusDart = Pointer<Utf8> Function(Pointer<Void>);
+
+typedef _AuraOrchestratorQueryModeC = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+typedef _AuraOrchestratorQueryModeDart = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+
+typedef _AuraOrchestratorTranscribeC =
+    Pointer<Utf8> Function(Pointer<Void>, Pointer<Float>, IntPtr);
+typedef _AuraOrchestratorTranscribeDart =
+    Pointer<Utf8> Function(Pointer<Void>, Pointer<Float>, int);
+
+typedef _AuraOrchestratorSynthesizeC =
+    Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _AuraOrchestratorSynthesizeDart =
+    Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>);
+
+typedef _AuraOrchestratorSetAudioRuntimeC = Int32 Function(Pointer<Void>,
+    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _AuraOrchestratorSetAudioRuntimeDart = int Function(
+    Pointer<Void>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>);
+
+typedef _AuraOrchestratorRegisterToolC = Int32 Function(Pointer<Void>, Pointer<Utf8>);
+typedef _AuraOrchestratorRegisterToolDart = int Function(Pointer<Void>, Pointer<Utf8>);
+
+typedef _AuraOrchestratorRegisterBuiltinC = Int32 Function(Pointer<Void>, Pointer<Utf8>);
+typedef _AuraOrchestratorRegisterBuiltinDart = int Function(Pointer<Void>, Pointer<Utf8>);
+
+typedef _AuraOrchestratorQueryWithToolsC = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer, Pointer);
+typedef _AuraOrchestratorQueryWithToolsDart = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer, Pointer);
+
+typedef _AuraOrchestratorContinueWithToolsC = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer, Pointer);
+typedef _AuraOrchestratorContinueWithToolsDart = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer, Pointer);
+
+typedef _AuraOrchestratorLastToolCallsC = Pointer<Utf8> Function(Pointer<Void>);
+typedef _AuraOrchestratorLastToolCallsDart = Pointer<Utf8> Function(Pointer<Void>);
+
+typedef _AuraOrchestratorQueryDelegatedParallelC = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+typedef _AuraOrchestratorQueryDelegatedParallelDart = Pointer<Utf8> Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+
+typedef _AuraOrchestratorQueryMultimodalC = Pointer<Utf8> Function(Pointer<Void>,
+    Pointer<Utf8>, Pointer<Float>, IntPtr, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+typedef _AuraOrchestratorQueryMultimodalDart = Pointer<Utf8> Function(Pointer<Void>,
+    Pointer<Utf8>, Pointer<Float>, int, Pointer<Utf8>, Pointer<Utf8>, Pointer, Pointer);
+
+final _auraOrchestratorCreate = _dylib
+    .lookupFunction<_AuraOrchestratorCreateC, _AuraOrchestratorCreateDart>(
+        'aura_orchestrator_create');
+final _auraOrchestratorFree = _dylib
+    .lookupFunction<_AuraOrchestratorFreeC, _AuraOrchestratorFreeDart>(
+        'aura_orchestrator_free');
+final _auraOrchestratorLoad = _dylib
+    .lookupFunction<_AuraOrchestratorLoadC, _AuraOrchestratorLoadDart>(
+        'aura_orchestrator_load');
+final _auraOrchestratorRegister = _dylib
+    .lookupFunction<_AuraOrchestratorRegisterC, _AuraOrchestratorRegisterDart>(
+        'aura_orchestrator_register_specialist');
+final _auraOrchestratorQuery = _dylib
+    .lookupFunction<_AuraOrchestratorQueryC, _AuraOrchestratorQueryDart>(
+        'aura_orchestrator_query');
+final _auraOrchestratorQueryDelegated = _dylib.lookupFunction<
+        _AuraOrchestratorQueryDelegatedC, _AuraOrchestratorQueryDelegatedDart>(
+    'aura_orchestrator_query_delegated');
+final _auraOrchestratorInterrupt = _dylib.lookupFunction<
+        _AuraOrchestratorInterruptC, _AuraOrchestratorInterruptDart>(
+    'aura_orchestrator_interrupt');
+final _auraOrchestratorStatus = _dylib.lookupFunction<
+        _AuraOrchestratorStatusC, _AuraOrchestratorStatusDart>(
+    'aura_orchestrator_status_json');
+final _auraOrchestratorQueryMode = _dylib.lookupFunction<
+        _AuraOrchestratorQueryModeC, _AuraOrchestratorQueryModeDart>(
+    'aura_orchestrator_query_mode');
+final _auraOrchestratorTranscribe = _dylib.lookupFunction<
+        _AuraOrchestratorTranscribeC, _AuraOrchestratorTranscribeDart>(
+    'aura_orchestrator_transcribe');
+final _auraOrchestratorSynthesize = _dylib.lookupFunction<
+        _AuraOrchestratorSynthesizeC, _AuraOrchestratorSynthesizeDart>(
+    'aura_orchestrator_synthesize');
+final _auraOrchestratorSetAudioRuntime = _dylib.lookupFunction<
+        _AuraOrchestratorSetAudioRuntimeC, _AuraOrchestratorSetAudioRuntimeDart>(
+    'aura_orchestrator_set_audio_runtime');
+final _auraOrchestratorRegisterTool = _dylib.lookupFunction<
+        _AuraOrchestratorRegisterToolC, _AuraOrchestratorRegisterToolDart>(
+    'aura_orchestrator_register_tool');
+final _auraOrchestratorRegisterBuiltin = _dylib.lookupFunction<
+        _AuraOrchestratorRegisterBuiltinC, _AuraOrchestratorRegisterBuiltinDart>(
+    'aura_orchestrator_register_builtin_tool');
+final _auraOrchestratorQueryWithTools = _dylib.lookupFunction<
+        _AuraOrchestratorQueryWithToolsC, _AuraOrchestratorQueryWithToolsDart>(
+    'aura_orchestrator_query_with_tools');
+final _auraOrchestratorContinueWithTools = _dylib.lookupFunction<
+        _AuraOrchestratorContinueWithToolsC, _AuraOrchestratorContinueWithToolsDart>(
+    'aura_orchestrator_continue_with_tools');
+final _auraOrchestratorLastToolCalls = _dylib.lookupFunction<
+        _AuraOrchestratorLastToolCallsC, _AuraOrchestratorLastToolCallsDart>(
+    'aura_orchestrator_last_tool_calls_json');
+final _auraOrchestratorQueryDelegatedParallel = _dylib.lookupFunction<
+        _AuraOrchestratorQueryDelegatedParallelC,
+        _AuraOrchestratorQueryDelegatedParallelDart>(
+    'aura_orchestrator_query_delegated_parallel');
+final _auraOrchestratorQueryMultimodal = _dylib.lookupFunction<
+        _AuraOrchestratorQueryMultimodalC, _AuraOrchestratorQueryMultimodalDart>(
+    'aura_orchestrator_query_multimodal');
+
+/// Crée un orchestrateur (aucun modèle chargé).
+Pointer<Void> auraOrchestratorCreate() => _auraOrchestratorCreate();
+
+/// Libère un orchestrateur.
+void auraOrchestratorFree(Pointer<Void> orch) => _auraOrchestratorFree(orch);
+
+/// Charge le modèle orchestrateur (LFM3-OMNI) depuis un chemin GGUF.
+/// Retourne 0 si succès, -1 sinon (voir [auraLastError]).
+int auraOrchestratorLoad(Pointer<Void> orch, String path) {
+  final p = _toNative(path);
+  final rc = _auraOrchestratorLoad(orch, p);
+  malloc.free(p);
+  return rc;
+}
+
+/// Enregistre un modèle spécialiste.
+int auraOrchestratorRegisterSpecialist(
+    Pointer<Void> orch, String name, String path, String kind) {
+  final pName = _toNative(name);
+  final pPath = _toNative(path);
+  final pKind = _toNative(kind);
+  final rc = _auraOrchestratorRegister(orch, pName, pPath, pKind);
+  malloc.free(pName);
+  malloc.free(pPath);
+  malloc.free(pKind);
+  return rc;
+}
+
+/// Requête directe (texte complet retourné).
+String auraOrchestratorQuery(
+    Pointer<Void> orch, String text, String paramsJson) {
+  final pText = _toNative(text);
+  final pParams = _toNative(paramsJson);
+  final ptr = _auraOrchestratorQuery(orch, pText, pParams, nullptr, nullptr);
+  malloc.free(pText);
+  malloc.free(pParams);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Requête déléguée (orchestrateur + spécialistes, puis synthèse).
+String auraOrchestratorQueryDelegated(Pointer<Void> orch, String text,
+    String paramsJson, String specialistsJson) {
+  final pText = _toNative(text);
+  final pParams = _toNative(paramsJson);
+  final pSpecs = _toNative(specialistsJson);
+  final ptr =
+      _auraOrchestratorQueryDelegated(orch, pText, pParams, pSpecs, nullptr, nullptr);
+  malloc.free(pText);
+  malloc.free(pParams);
+  malloc.free(pSpecs);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Interrompt la génération en cours.
+void auraOrchestratorInterrupt(Pointer<Void> orch) =>
+    _auraOrchestratorInterrupt(orch);
+
+/// Instantané d'état (JSON).
+String auraOrchestratorStatusJson(Pointer<Void> orch) {
+  final ptr = _auraOrchestratorStatus(orch);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Requête avec mode de génération ("text", "audio", "interleaved").
+String auraOrchestratorQueryMode(Pointer<Void> orch, String text, String mode,
+    String paramsJson) {
+  final pText = _toNative(text);
+  final pMode = _toNative(mode);
+  final pParams = _toNative(paramsJson);
+  final ptr =
+      _auraOrchestratorQueryMode(orch, pText, pMode, pParams, nullptr, nullptr);
+  malloc.free(pText);
+  malloc.free(pMode);
+  malloc.free(pParams);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// ASR natif LFM3-Omni : audio PCM f32 16 kHz → texte.
+String auraOrchestratorTranscribe(
+    Pointer<Void> orch, Float32List audio) {
+  final pAudio = malloc.allocate<Float>(audio.length);
+  pAudio.asTypedList(audio.length).setAll(0, audio);
+  final ptr = _auraOrchestratorTranscribe(orch, pAudio, audio.length);
+  malloc.free(pAudio);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// TTS natif LFM3-Omni : texte → JSON `{sample_rate, pcm}`.
+String auraOrchestratorSynthesize(
+    Pointer<Void> orch, String text, String voice) {
+  final pText = _toNative(text);
+  final pVoice = _toNative(voice);
+  final ptr = _auraOrchestratorSynthesize(orch, pText, pVoice);
+  malloc.free(pText);
+  malloc.free(pVoice);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Branche le runtime audio `llama-tts` (binaire + GGUF + mmproj).
+/// `output` : "raw" (f32) ou "wav". Retourne 0 si succès, -1 sinon.
+int auraOrchestratorSetAudioRuntime(Pointer<Void> orch, String binary,
+    String model, String mmproj, String lang, String output,
+    [String asrBinary = '']) {
+  final pBin = _toNative(binary);
+  final pModel = _toNative(model);
+  final pMm = _toNative(mmproj);
+  final pLang = _toNative(lang);
+  final pOut = _toNative(output);
+  final pAsr = _toNative(asrBinary);
+  final rc = _auraOrchestratorSetAudioRuntime(
+      orch, pBin, pModel, pMm, pLang, pOut, pAsr);
+  malloc.free(pBin);
+  malloc.free(pModel);
+  malloc.free(pMm);
+  malloc.free(pLang);
+  malloc.free(pOut);
+  malloc.free(pAsr);
+  return rc;
+}
+
+/// Enregistre un outil externe (schema JSON).
+int auraOrchestratorRegisterTool(Pointer<Void> orch, String schemaJson) {
+  final p = _toNative(schemaJson);
+  final rc = _auraOrchestratorRegisterTool(orch, p);
+  malloc.free(p);
+  return rc;
+}
+
+/// Enregistre un outil builtin natif ("calculator" ou "echo").
+int auraOrchestratorRegisterBuiltinTool(Pointer<Void> orch, String name) {
+  final p = _toNative(name);
+  final rc = _auraOrchestratorRegisterBuiltin(orch, p);
+  malloc.free(p);
+  return rc;
+}
+
+/// Requête avec tool calling. Retourne le texte final.
+String auraOrchestratorQueryWithTools(Pointer<Void> orch, String text,
+    String paramsJson, int maxRounds) {
+  final pText = _toNative(text);
+  final pParams = _toNative(paramsJson);
+  final ptr =
+      _auraOrchestratorQueryWithTools(orch, pText, pParams, maxRounds, nullptr, nullptr);
+  malloc.free(pText);
+  malloc.free(pParams);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Suite avec outils externes (resultats JSON). Retourne le texte final.
+String auraOrchestratorContinueWithTools(Pointer<Void> orch,
+    String resultsJson, String paramsJson, int maxRounds) {
+  final pRes = _toNative(resultsJson);
+  final pParams = _toNative(paramsJson);
+  final ptr = _auraOrchestratorContinueWithTools(
+      orch, pRes, pParams, maxRounds, nullptr, nullptr);
+  malloc.free(pRes);
+  malloc.free(pParams);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Les derniers appels d'outils parses (JSON).
+String auraOrchestratorLastToolCallsJson(Pointer<Void> orch) {
+  final ptr = _auraOrchestratorLastToolCalls(orch);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Délégation parallèle (streaming) : spécialistes en concurrence.
+String auraOrchestratorQueryDelegatedParallel(Pointer<Void> orch, String text,
+    String paramsJson, String specialistsJson) {
+  final pText = _toNative(text);
+  final pParams = _toNative(paramsJson);
+  final pSpecs = _toNative(specialistsJson);
+  final ptr = _auraOrchestratorQueryDelegatedParallel(
+      orch, pText, pParams, pSpecs, nullptr, nullptr);
+  malloc.free(pText);
+  malloc.free(pParams);
+  malloc.free(pSpecs);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+/// Requête multimodale en un tour (audio + images + texte).
+String auraOrchestratorQueryMultimodal(Pointer<Void> orch, String text,
+    Float32List? audio, List<String> images, String paramsJson) {
+  final pText = _toNative(text);
+  final pParams = _toNative(paramsJson);
+  final pImages = _toNative(_encodeList(images));
+  Pointer<Float> pAudio = nullptr;
+  if (audio != null && audio.isNotEmpty) {
+    pAudio = malloc.allocate<Float>(audio.length);
+    pAudio.asTypedList(audio.length).setAll(0, audio);
+  }
+  final ptr = _auraOrchestratorQueryMultimodal(
+      orch, pText, pAudio, audio?.length ?? 0, pImages, pParams, nullptr, nullptr);
+  malloc.free(pText);
+  malloc.free(pParams);
+  malloc.free(pImages);
+  if (pAudio != nullptr) malloc.free(pAudio);
+  if (ptr == nullptr) return '';
+  final str = ptr.toDartString();
+  _auraStringFree(ptr);
+  return str;
+}
+
+String _encodeList(List<String> values) {
+  final escaped = values.map((v) => '"${v.replaceAll('"', r'\"')}"').join(',');
+  return '[$escaped]';
+}
+
 

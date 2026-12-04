@@ -53,11 +53,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voicePipelineDescription =>
-      'Local speech recognition feeds the selected AURA model; system text-to-speech reads its answer.';
+      'Input speech model → selected local or cloud reasoning model → native or selected TTS output.';
 
   @override
   String get voiceS2SDescription =>
-      'A single local audio model listens and speaks on desktop. The selected AURA chat model and its tools are not used in this mode.';
+      'Separate input ASR → selected local or cloud reasoning model → selected local speech output model. Barge-in cancels the current reply.';
 
   @override
   String get voiceS2SDesktopOnly =>
@@ -84,7 +84,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voiceS2SModelDescription =>
-      'Loads a GGUF model with llama.cpp\'s realtime audio endpoint. LFM3-Omni is the verified preset; other repositories are experimental.';
+      'This model synthesizes only the final answer from the reasoning model. LFM3-Omni is the verified preset; other repositories are experimental.';
 
   @override
   String get huggingFaceRepo => 'Hugging Face repository';
@@ -127,11 +127,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'Keep listening during replies and interrupt by speaking. Availability depends on your platform\'s audio support.';
 
   @override
-  String get voiceModel => 'Conversation model';
+  String get voiceModel => 'Intermediate reasoning model';
 
   @override
   String get voiceModelDescription =>
-      'Voice mode uses this model independently from the model selected for regular chat.';
+      'Choose the local or cloud model that reasons over each recognized voice turn in either mode.';
 
   @override
   String get voiceProvider => 'Provider';
@@ -147,6 +147,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voiceOutputVoice => 'Speech voice';
+
+  @override
+  String get testVoice => 'Test voice';
+
+  @override
+  String get ttsVoiceIdHint => 'Leave blank to use the model default';
+
+  @override
+  String get ttsVoiceIdDescription =>
+      'Enter a voice ID supported by the selected TTS model.';
 
   @override
   String get microphoneSensitivity => 'Microphone sensitivity';
@@ -544,4 +554,57 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get quickPromptsHint => 'Enter one suggested prompt per line.';
+
+  @override
+  String get voiceArchitectureTitle => 'Full-Duplex Voice Architecture';
+
+  @override
+  String get voiceArchitectureDescription =>
+      'Microphone → VAD + Whisper ASR → LLM Reasoning → Kokoro TTS → Speaker. Continuous VAD enables barge-in during synthesis.';
+
+  @override
+  String get whisperModelLabel => 'Whisper Model';
+
+  @override
+  String get whisperModelDescriptionSidecar =>
+      'faster-whisper model loaded by the Python sidecar. Larger models improve accuracy.';
+
+  @override
+  String get whisperDevice => 'Device';
+
+  @override
+  String get whisperComputeType => 'Compute Type';
+
+  @override
+  String get kokoroTtsTitle => 'Kokoro TTS';
+
+  @override
+  String get kokoroTtsLanguage => 'Language';
+
+  @override
+  String get kokoroTtsVoice => 'Voice';
+
+  @override
+  String get kokoroTtsSpeed => 'Speed';
+
+  @override
+  String get vadSectionTitle => 'Voice Activity Detection & Barge-in';
+
+  @override
+  String get vadSectionDescription =>
+      'Silero VAD runs continuously in the sidecar. It detects speech for transcription and enables interruption during synthesis.';
+
+  @override
+  String get vadSensitivity => 'VAD Sensitivity';
+
+  @override
+  String get vadSensitivityDescription =>
+      'Lower = more sensitive (detects whispers). Higher = fewer false positives.';
+
+  @override
+  String get bargeInEnabled => 'Barge-in Enabled';
+
+  @override
+  String get bargeInDescription =>
+      'Allow interrupting the response by speaking. VAD continues listening during synthesis.';
 }

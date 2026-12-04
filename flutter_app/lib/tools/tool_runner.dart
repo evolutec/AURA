@@ -296,6 +296,8 @@ class ToolRunner {
   static ({String name, Map<String, dynamic> args})? extractToolCallWithTypes(
     String text,
   ) {
+    final lfm3 = _extractLfm3ToolCall(text);
+    if (lfm3 != null) return lfm3;
     final patterns = [
       RegExp(r'<tool_call>\s*(\{.*?\})\s*</tool_call>', dotAll: true),
       RegExp(r'```tool\s*(\{.*?\})\s*```', dotAll: true),
@@ -332,6 +334,40 @@ class ToolRunner {
       }
     }
     return null;
+  }
+
+  static ({String name, Map<String, dynamic> args})? _extractLfm3ToolCall(
+    String text,
+  ) {
+    final funcRe = RegExp(r'<function=([^>]*)>');
+    final open = text.indexOf('<tool_call>');
+    final firstFunc = funcRe.firstMatch(text);
+    if (open < 0 && firstFunc == null) return null;
+    final region = open >= 0 ? text.substring(open) : text;
+    final fm = funcRe.firstMatch(region);
+    if (fm == null) return null;
+    final name = fm.group(1)?.trim() ?? '';
+    if (name.isEmpty) return (name: '', args: const <String, dynamic>{});
+    final args = <String, dynamic>{};
+    final closeParam = '</' 'parameter>';
+    final paramRe = RegExp(
+      '<parameter=([^>]*)>(.*?)' + closeParam,
+      dotAll: true,
+    );
+    for (final pm in paramRe.allMatches(region)) {
+      final key = pm.group(1)?.trim() ?? '';
+      if (key.isEmpty) continue;
+      args[key] = _tryJsonScalar((pm.group(2) ?? '').trim());
+    }
+    return (name: name, args: args);
+  }
+
+  static dynamic _tryJsonScalar(String raw) {
+    try {
+      return jsonDecode(raw);
+    } catch (_) {
+      return raw;
+    }
   }
 
   /// Compatibilité historique : convertit les args typés en chaînes.

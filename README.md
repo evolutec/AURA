@@ -15,7 +15,7 @@ Objectifs piliers :
 2. **Cloud-ready** : connexion aux providers (OpenAI, Anthropic, Google, Grok, Ollama…) comme RikkaHub.
 3. **Multi-moteurs** : plusieurs moteurs d'inférence, **auto-sélection** selon modèle + matériel, avec **fallback** et **gestion RAM**.
 4. **Agents & Skills** : agents avec **outils (tools)** et **compétences (skills) à la Claude**, **orchestrateur** qui délègue, **communication inter-agents**, **serveurs MCP manageables**, sandbox de code.
-5. **Voix plein écran** : conversation **full voice** fluide (type Gemini/Grok) — ASR + LLM + TTS en continu, interruption, barge-in.
+5. **Voix plein écran (Full-Duplex Unifié)** : conversation **full voice** fluide — ASR streaming + LLM + TTS Kokoro en continu, interruption, barge-in naturel.
 6. **Multimodal & génératif** : modèles locaux de **vision**, de **création d'images** (Flux, Nano Banana, SD…), d'**audio** (TTS/ASR/musique), et d'**embeddings** pour le RAG.
 7. **RAG & documents** : bibliothèque de documents, **indexation embeddings**, recherche vectorielle, réponses augmentées, **ingestion web**.
 8. **Serveur** : AURA peut aussi **servir** un modèle local via une **API OpenAI/Anthropic/Ollama** (+ WebUI/Swagger, RPC distribué).
@@ -73,8 +73,8 @@ Objectifs piliers :
 ### 4.1 Chat LLM (local + cloud)
 - Interface de chat (stream SSE/NDJSON), multi-conversations, historique.
 - **Deux modes** : local (modèle embarqué/téléchargé) et cloud (provider distant).
-- Support **multimodal** : texte, **vision** (images), **audio** (ASR Whisper), **TTS** (sherpa-onnx).
-- **Mode voix plein écran (full voice)** : conversation fluide type Gemini/Grok — écoute continue, **barge-in** (interruption), transcription temps réel (ASR streaming), réponse TTS en cours, gestion du tour de parole, réduction de bruit/écho.
+- Support **multimodal** : texte, **vision** (images), **audio** (ASR Whisper), **TTS** (Kokoro).
+- **Mode voix plein écran (full voice full-duplex)** : conversation fluide — ASR streaming (faster-whisper) + LLM (chat_composer) + TTS streaming (Kokoro), **barge-in natif** (VAD Silero continu), gestion du tour de parole.
 - *Inspirations :* RikkaHub (multi-providers), LM Playground (28 langues, Whisper), PocketPal (TTS neural), LocalMind (assistant vocal).
 
 ### 4.2 Catalogue de modèles adaptatif
@@ -84,14 +84,14 @@ Objectifs piliers :
   - **LLM / chat** : GGUF (llama.cpp), LiteRT `.litertlm`, `.onnx`.
   - **Vision** : MiniCPM-V, LLaVA, Florence, etc. (compréhension d'images).
   - **Génération d'images** : **Flux**, **Nano Banana** (Gemini image), **Stable Diffusion / SDXL** (via `libmyai_diffusion`-like).
-  - **Audio** : TTS (sherpa-onnx, Piper), ASR (Whisper), éventuellement musique/SFX.
+  - **Audio** : TTS (Kokoro ONNX, sherpa-onnx, Piper), ASR (faster-whisper), éventuellement musique/SFX.
   - **Embeddings** : modèles d'embedding (bge, e5, MiniLM, `universal_sentence_encoder`) pour l'indexation RAG.
 - Téléchargement **en arrière-plan** avec reprise (inspiré de `com.eko`, `background_downloader`).
 - Modèles **cloud** : catalogue de providers (OpenAI, Anthropic, Google, Grok, Ollama, OpenClaw…), OAuth + clés API (stockage sécurisé).
 - **Métadonnées** : type modalité, taille, RAM requise, quantisation, licence, source, compatibilité specs.
 
 ### 4.3 Moteurs d'inférence & auto-sélection (§5)
-- llama.cpp, LiteRT-LM, ONNX Runtime, sherpa-onnx, Whisper, MiniCPM-V, diffusion (images).
+- llama.cpp, LiteRT-LM, ONNX Runtime, sherpa-onnx, faster-whisper, MiniCPM-V, diffusion (images).
 - Auto-sélection + fallback cascade + gestion mémoire.
 
 ### 4.4 Agents & orchestration
@@ -110,7 +110,7 @@ Objectifs piliers :
 - *Inspirations :* RikkaHub (MCP + skills `skill-creator`), Edge Gallery (skills HTML/JS).
 
 ### 4.6 Sandbox d'exécution de code
-- Exécution de code JS/Python/scripts dans un environnement isolé.
+- Exécution de code JS/Python/Rust/React/HTML dans un environnement isolé.
 - **Portable** : WASM (Wasmtime) pour JS ; natif par plateforme (Linux : bubblewrap/nsjail ; Windows : Windows Sandbox ; Android : zone isolée + WorkManager ; iOS : JS/WASM uniquement — pas de code natif arbitraire).
 - *Inspiration :* RikkaHub (proot/Termux + QuickJS).
 
@@ -193,73 +193,65 @@ Objectifs piliers :
 - **Fenêtres flottantes / multi-fenêtre** sur desktop.
 - *Inspirations :* FreeLLMAPI (print), OneLLM (LAN providers), LlamaPal (icônes alternatives), Edge Gallery (XR), RikkaHub (fenêtres flottantes).
 
----
+### 4.18 Système vocal complet (Full-Duplex Unifié)
 
-### 4.18 Système vocal complet (full voice)
-
-AURA propose **deux modes** de conversation vocale, sélectionnables dans `Paramètres > Voix` et pilotés depuis le bouton **mode vocal** du composeur. Le modèle de **raisonnement** (local ou cloud) reste choisi indépendamment dans la barre de sélection du chat (`chat_composer`) ; il n'est pas lié au moteur vocal.
-
-#### A. Mode « Pipeline » (recommandé, portable)
-
-Enchaînement classique **ASR → LLM → TTS**, robuste et multilingue (français excellent) :
+Architecture unique full-duplex via sidecar Python :
 
 ```
-Micro ──► ASR (Whisper.cpp / Fluid Speech Pro) ──► LLM (local ou cloud)
-                                                          │
-                                          texte de réponse
-                                                          ▼
-                        Haut-parleur ◄── TTS (natif Windows / FlutterTTS)
+Micro → VAD (Silero) → Whisper (faster-whisper) → LLM (chat_composer) → Kokoro TTS → Speaker
+     ▲                                                                     │
+     └───────────────── Barge-in (VAD continu pendant TTS) ────────────────┘
 ```
 
-- **ASR** : `whisper` (Whisper.cpp via `flutter_whisper_ggml`, modèles `small-q5_1`, `medium-q5_0`, `large-v3-turbo-q5_0`) ou `fluidSpeech` (Fluid Speech Pro Q8_0, desktop uniquement).
-- **LLM** : n'importe quel modèle local (GGUF via llama-server) ou cloud (provider distant) — choisi dans le composeur.
-- **TTS** : voix native de la plateforme (Windows SAPI, etc.) via `flutter_tts`.
-- **Tour de parole** : détection d'activité vocale (VAD) côté client, interruption (barge-in), réduction de bruit/écho (`record` avec `echoCancel`, `noiseSuppress`, `autoGain`).
+**Deux modèles chargés en permanence :**
+1. **Modèle de raisonnement** : choisi dans le `chat_composer` (local via llama-server GGUF ou cloud)
+2. **Modèle TTS** : Kokoro ONNX via sidecar (54 voix multilingues, 6 FR natives, vitesse configurable)
 
-#### B. Mode « S2S » (Speech-to-Speech, expérimental)
+**Flux full-duplex :**
+- **VAD Silero** : détection activité vocale continue (seuil configurable 0.2-0.9)
+- **ASR faster-whisper** : transcription streaming (modèles tiny→large-v3-turbo, device CUDA/CPU)
+- **LLM** : modèle du `chat_composer` (local GGUF via llama-server ou cloud), streaming tokens
+- **TTS Kokoro** : synthèse streaming chunk par chunk (54 voix, 6 FR natives : af_heart, af_bella, af_nicole, af_sarah, am_adam, am_michael)
+- **Barge-in** : VAD actif pendant TTS → interruption naturelle en parlant
 
-Conversation **voix-à-voix** de bout en bout via l'API temps réel WebSocket de `llama-server` (`/v1/realtime`) :
+**Configuration (Paramètres > Voix) :**
+- **Modèle de raisonnement** : local (GGUF) ou cloud (provider + modèle)
+- **ASR Whisper** : modèle (tiny/base/small/medium/large-v3/large-v3-turbo), device (CUDA/CPU), compute type (float16/int8/float32), langue (fr/en/es/de/it/pt/ja/ko/zh/ru/ar/hi)
+- **TTS Kokoro** : langue (fr/en/es/de/ja/zh), voix (filtrée par langue), vitesse (0.5x-2.0x)
+- **VAD & Barge-in** : sensibilité (0.2-0.9), barge-in activé/désactivé
 
-```
-Micro ──► WebSocket (pcm16, 16 kHz) ──► llama-server (modèle S2S)
-                                              │  audio (pcm16, 24 kHz)
-                                              ▼
-                                          Haut-parleur (SoLoud)
-```
+**Sidecar Python (`flutter_app/sidecar/aura_voice_sidecar.py`) :**
+- Communication Flutter ↔ Python via WebSocket `ws://127.0.0.1:8765`
+- Lance automatiquement au démarrage du mode vocal
+- Dépendances : `faster-whisper`, `kokoro-onnx`, `silero-vad`, `websockets`, `sounddevice`, `numpy`, `aiohttp`, `torch`
+- Gère tout l'audio : entrée micro, VAD, Whisper, TTS Kokoro, sortie haut-parleur
 
-- **Modèle** : GGUF compatible S2S (ex. `LiquidAI/LFM3-Omni-2B-GGUF`, quant `Q4_K_M`/`Q8_0`). Le repo et la quantification sont saisis librement dans les paramètres.
-- **Protocole** : événements `session.update` → `input_audio_buffer.append` → `input_audio_buffer.commit` → `response.create` ; réception de `response.audio.delta` (audio) et `response.audio_transcript.delta` (texte).
-- **Barge-in** : `response.cancel` + `input_audio_buffer.clear` quand l'utilisateur reprend la parole.
+**Téléchargement & gestion :**
+- Modèles Whisper téléchargés via DownloadManager dans `modelsDir/voice/` (fichiers GGUF)
+- `_ensureVoiceModelFile()` : skip si fichier existe (nom/taille) → pas de re-téléchargement
+- Modèles Kokoro inclus dans le sidecar (onnx) ou téléchargés à la demande
 
-> ⚠️ **Limitation S2S** : l'API temps réel de llama.cpp ne supporte la **génération audio** que pour un nombre restreint de modèles. Beaucoup de modèles « omni » GGUF (ex. `Qwen2.5-Omni-3B-GGUF`) ne font que **comprendre** l'audio (entrée) et **répondent en texte** — ils ne produisent pas de voix. Si le modèle ne renvoie pas d'audio, AURA affiche un message d'erreur explicite. Pour un vrai S2S fiable, privilégier le **mode Pipeline**.
-
-#### C. Téléchargement & gestion des modèles vocaux
-
-- Tous les modèles vocaux (Whisper, Fluid Speech Pro, S2S) sont téléchargés via le **DownloadManager** partagé (badge/pastille persistant), dans le sous-dossier `modelsDir/voice/`.
-- **Pas de re-téléchargement** : si le fichier est déjà présent (bon nom, bonne taille), il est réutilisé au redémarrage.
-- Les modèles **S2S téléchargés** apparaissent dans une **table** (`Paramètres > Voix`) avec taille et bouton **supprimer**.
-- Un repo S2S **hors catalogue** est téléchargé directement par llama-server (fallback HuggingFace).
-
-#### D. Concurrence S2S + modèle local
-
-Le S2S et les modèles de chat locaux sont des **processus `llama-server` séparés** (ports distincts, instances indépendantes) : ils **peuvent** coexister. La seule limite est la **VRAM** (les deux font `-ngl 999`). Si la mémoire GPU est insuffisante, le second serveur échoue (OOM CUDA).
+**Concurrence :**
+Modèle de raisonnement (llama-server) + Sidecar Python = processus indépendants → peuvent coexister. Limite = VRAM (llama-server `-ngl 999` + Whisper/Kokoro GPU).
 
 ---
 
 ## 5. Moteurs d'inférence & auto-sélection
 
 ### 5.1 Moteurs embarqués (via FFI)
+
 | Moteur | Rôle | Accélérateurs |
 |---|---|---|
 | **llama.cpp (ggml)** | LLM/embedding (GGUF) | CPU (armv8→v9.2, AVX), OpenCL, Vulkan, **Metal**, CUDA, RPC, Hexagon (forks) |
 | **LiteRT-LM** | LLM (modèles Gemma/LiteRT) | CPU, GPU (OpenCL/Vulkan/Metal), NNAPI, Hexagon, Core ML/ANE |
 | **ONNX Runtime** | Modèles `.onnx` | CPU (MLAS), CUDA, TensorRT, **DirectML**, Core ML, NNAPI, QNN, OpenVINO, ROCm |
 | **sherpa-onnx** | TTS/ASR | via ONNX (CPU/NNAPI) |
-| **Whisper** | Speech-to-text | CPU/GPU (selon build) |
+| **faster-whisper** | Speech-to-text | CPU/GPU (CUDA) |
 | **MiniCPM-V** | Vision-language | ONNX/llama.cpp |
 | **Diffusion (SD)** | Génération d'images | CPU/GPU |
 
 ### 5.2 Logique d'auto-sélection (pseudo)
+
 ```
 détecter_specs() -> {RAM, NPU(Qualcomm/Google/MediaTek), GPU(Vulkan/Metal/DirectML/CUDA), ISA}
 pour chaque modèle choisi:
@@ -269,10 +261,12 @@ pour chaque modèle choisi:
             charger(candidat) ; sortir
     fallback -> CPU (variante la plus légère)
 ```
+
 - **Un seul moteur lourd à la fois** si RAM faible (priorité au modèle choisi). Libération explicite avant de charger un autre.
 - **Fallback** : NPU indispo → GPU → CPU.
 
 ### 5.3 Isolation d'inférence
+
 - Exécuter l'inférence dans un **process/isolate séparé** (inspiré de LM Playground `:llama`, Loci `:inference`) pour éviter les crashs UI et maîtriser la RAM.
 
 ---
@@ -307,7 +301,7 @@ pour chaque modèle choisi:
 | Embeddings / RAG | sqlite-vec (vectoriel) + modèle d'embedding (bge/e5/MiniLM) via ONNX/llama.cpp |
 | Documents | PDFBox (PDF), docx, markdown, OCR (ML Kit-like) |
 | Téléchargements | `flutter_background_downloader` |
-| Audio / Voix | `record`, sherpa-onnx (TTS), Whisper (ASR streaming), AEC/NS pour full voice |
+| Audio / Voix | `record`, Kokoro ONNX (TTS), faster-whisper (ASR streaming), AEC/NS pour full voice |
 | Vision / Images | MiniCPM-V (vision), Flux/Nano Banana/SD (diffusion) |
 | Sandbox JS | `flutter_qjs` / Wasmtime (`wasmer`) |
 | MCP | client MCP en Dart (stdio/HTTP) + registre manageable |
@@ -324,6 +318,7 @@ pour chaque modèle choisi:
 ## 9. Plan d'action (phases)
 
 ### Phase 0 — Socle (MVP technique)
+
 - [x] Squelette Flutter multiplateforme + navigation Material 3.
 - [x] Détection specs (`SystemInfo` : RAM, CPU, GPU/NPU, OS).
 - [x] Base Drift (paramètres, conversations).
@@ -334,21 +329,24 @@ pour chaque modèle choisi:
 - [x] RamMonitor minimal + LogCollector.
 
 ### Phase 1 — Multi-moteurs & catalogue
+
 - [x] Intégrer LiteRT-LM et ONNX Runtime.
 - [x] Auto-sélection moteur + fallback + gestion RAM.
 - [x] Catalogue de modèles filtrable par specs + téléchargements (LLM, vision, image, audio, embeddings).
-- [x] ASR Whisper + TTS sherpa-onnx.
+- [x] ASR faster-whisper + TTS Kokoro ONNX.
 - [x] **Rendu riche avancé** : LaTeX/KaTeX + Mermaid.
 - [x] Page Statistiques v1 (tok/s, RAM, latence).
 
 ### Phase 2 — Voix plein écran & multimodal
-- [x] **Mode full voice** : ASR streaming + LLM + TTS continu, barge-in, gestion tour de parole.
+
+- [x] **Mode full voice full-duplex** : ASR streaming + LLM + TTS streaming, barge-in natif, gestion tour de parole.
 - [x] Vision locale (MiniCPM-V / LLaVA) : compréhension d'images.
 - [x] Génération d'images (Flux / Nano Banana / SD via diffusion).
 - [x] Modèles audio avancés (TTS neural, éventuellement SFX).
 - [x] **OCR avancé** : barcode/QR, détection de visage, labels.
 
 ### Phase 3 — Agents, Skills, MCP, RAG & mémoire
+
 - [x] Système d'agents (rôles + outils + compétences).
 - [x] **Orchestrateur** + communication inter-agents (+ mode réunion multi-agents).
 - [x] **Skills à la Claude** (SKILL.md + scripts) + bibliothèque embarquée.
@@ -362,6 +360,7 @@ pour chaque modèle choisi:
 - [x] **Tâches planifiées / rappels**.
 
 ### Phase 4 — Contrôle appareil & intégrations système
+
 - [x] ADB Android (Shizuku/wireless) + équivalents desktop.
 - [x] **Actions système** : PROCESS_TEXT, share target, overlay, tuile QS.
 - [x] **App Functions / Shortcuts** + **widgets d'écran d'accueil**.
@@ -369,6 +368,7 @@ pour chaque modèle choisi:
 - [x] Export de rapports bug, benchmark, dictée avancée.
 
 ### Phase 5 — Mode serveur & distribution
+
 - [x] **Mode serveur LLM** : API OpenAI/Anthropic/Ollama + SSE/NDJSON + clé API/IP.
 - [x] **WebUI/Swagger** embarquée + **endpoint embeddings**.
 - [x] **RPC / inférence distribuée** (ggml-rpc).
@@ -376,6 +376,7 @@ pour chaque modèle choisi:
 - [x] **Découverte LAN (mDNS)** des providers locaux.
 
 ### Phase 6 — Finitions
+
 - [x] Thèmes (dark/dynamic color), i18n (multi-langues), accessibilité.
 - [x] Chiffrement au repos, hardening.
 - [x] Impression/export PDF, icônes alternatives/stealth, fenêtres flottantes.
@@ -399,7 +400,7 @@ pour chaque modèle choisi:
 
 **Fortement recommandées :**
 - LiteRT-LM + ONNX (multi-moteurs).
-- **Mode full voice** (ASR streaming + TTS, barge-in).
+- **Mode full voice full-duplex** (ASR streaming + TTS streaming, barge-in natif).
 - **Skills à la Claude** + **serveurs MCP manageables**.
 - **RAG & bibliothèque de documents** (embeddings + vectoriel).
 - **Mémoire persistante** + **personas**.
@@ -445,7 +446,7 @@ pour chaque modèle choisi:
 Le cœur d'inférence est un crate Rust (`core/`) **UI-agnostique**, consommable par FFI
 (Flutter `dart:ffi`, Kotlin `cinterop`, Tauri, C/C++, **Node.js/Electron** via N-API).
 
-- `aura-core` : détection matérielle, catalogue de modèles, `EngineManager` (RAM-aware, un seul moteur lourd), `MockEngine` + **`LlamaEngine`** (llama.cpp) + **`OnnxEngine`** (ONNX Runtime + tokenizer) + **LiteRtEngine** (stub) + **SherpaEngine** (stub).
+- `aura-core` : détection matérielle, catalogue de modèles, `EngineManager` (RAM-aware, un seul moteur lourd), `MockEngine` + **`LlamaEngine`** (llama.cpp) + **`OnnxEngine`** (ONNX Runtime + tokenizer) + **`LiteRtEngine`** (stub) + **`SherpaEngine`** (stub).
 - `aura-node` : binding N-API pour la team JS (Node/Electron).
 - Features : `llama`, `onnx`, `litert`, `sherpa`, `full`. Build Windows OK, **5 tests smoke verts**, inférence réelle Llama 3.2 1B + all-MiniLM-L6-v2 (ONNX).
 
@@ -463,43 +464,6 @@ Shell **Electron + JS** consommant le core via `aura_node.node`:
 - Design glassmorphism + icônes SVG
 - Modale settings avec sidebar navigation
 - 84 tâches implémentées (voir TASKS.md)
-
----
-
----
-
-| Fonction AURA | Source(s) auditée(s) |
-|---|---|
-| Multi-providers cloud | RikkaHub |
-| Agents + orchestrateur + MCP + skills | RikkaHub, Edge Gallery, Neuron |
-| Garde-fous anti-injection | Neuron |
-| Multi-moteurs (llama/LiteRT/ONNX) | LocalMind, LLM Server, Loci |
-| NPU Qualcomm (QNN/Hexagon) | LocalMind, OneLLM, PocketPal |
-| Isolation inférence (process) | LM Playground, Loci |
-| TTS neural / ASR Whisper | PocketPal, LlamaPal, OneLLM, LM Playground |
-| Mode full voice (barge-in) | LocalMind (assistant vocal), PocketPal (TTS+ASR) |
-| Vision locale (images) / OCR / barcode | OneLLM (MiniCPM-V), Loci, PocketPal, AnythingLLM |
-| Génération d'images (diffusion) | Offline AI (myai_diffusion) |
-| Audio (TTS/ASR) | PocketPal, LlamaPal, OneLLM |
-| Embeddings / RAG vectoriel | AnythingLLM (vector), Local AI (sqlite_vec) |
-| Bibliothèque de documents | AnythingLLM (PDFBox), Loci (PDF/Word) |
-| Compétences (skills) | Edge Gallery (skills), RikkaHub (skills) |
-| Serveurs MCP manageables | RikkaHub (MCP) |
-| **Mode serveur LLM (API)** | LLM AI Server, LLM Hoster, LLM Server, LM Playground |
-| **Mémoire persistante** | RikkaHub (MemoryDream) |
-| **Rendu riche (Markdown/LaTeX/Mermaid)** | RikkaHub (bettertext), Offline AI (JLatexMath) |
-| **Chat templates (Jinja)** | LM Playground |
-| **Sortie structurée (GBNF/JSON)** | LLM AI Server |
-| **LoRA / speculative / RPC** | LLM AI Server, LLM Hoster |
-| **Personas** | Offline AI, Local AI |
-| **Actions système (PROCESS_TEXT/share/QS tile)** | AnythingLLM, Neuron |
-| **App Functions / shortcuts / widgets** | Loci, Neuron, LocalMind |
-| **Tâches planifiées / web scraper** | AnythingLLM (scheduledjobs, webscraper) |
-| Téléchargements résumables | Local AI, Loci, LLM Server |
-| Stats (tok/s, RAM) | LM Playground, LLM Server |
-| Base locale (SQLite/Room) | AnythingLLM, PocketPal, LLM Server |
-| Sandbox / terminal (proot/QuickJS) | RikkaHub |
-| Contrôle appareil (ADB) | — (apport AURA) |
 
 ---
 

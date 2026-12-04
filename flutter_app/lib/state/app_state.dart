@@ -13,7 +13,7 @@ class AppState extends ChangeNotifier {
   String selectedProvider = 'local';
   String? selectedModel;
   List<CloudProvider> cloudProviders = [];
-  String modelsDir = 'C:\\Users\\evolu\\Documents\\LIA-X\\Models';
+  String modelsDir = '';
   String ramHeadroom = '512';
   String temperature = '0.7';
   String topP = '0.95';

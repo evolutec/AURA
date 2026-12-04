@@ -58,35 +58,178 @@ AURA est un assistant IA multiplateforme (Android, iOS, Windows, Linux, macOS) c
 ## Règles
 - Toute page/écran avec une liste de contenu long doit être rendue dans un `SingleChildScrollView` (ou `ListView`) pour éviter le "bottom overflowed".
 
-## Système vocal (full voice)
+## Système vocal (architecture cible découplée — full-duplex)
 
-Deux modes vocaux, sélectionnables dans `Paramètres > Voix`, pilotés par le bouton mode vocal du composeur. Le modèle de **raisonnement** (local/cloud) est choisi indépendamment dans `chat_composer` et n'est pas lié au moteur vocal.
+> **Principe directeur : le cerveau, les agents et la chaîne audio sont
+> indépendants et interchangeables.** Le full-duplex ne repose PAS sur un
+> modèle omni unique : il résulte de la coordination temps réel de l'écoute,
+> de la transcription, de l'orchestration, du streaming textuel, de la
+> synthèse vocale et de l'annulation.
 
-### Mode Pipeline (recommandé)
-`Micro → ASR (Whisper.cpp / Fluid Speech Pro) → LLM (local ou cloud) → TTS (natif plateforme via flutter_tts)`.
-- ASR whisper : `flutter_whisper_ggml`, modèles `small-q5_1` / `medium-q5_0` / `large-v3-turbo-q5_0` (fichiers `ggml-<id>.bin`).
-- ASR fluidSpeech : Fluid Speech Pro Q8_0 (desktop uniquement).
-- VAD + barge-in + réduction bruit/écho côté client (`record`).
+AURA est l'**unique interlocuteur** de l'utilisateur. Il reçoit des entrées
+texte/vocales/multimodales, décide de répondre directement ou de déléguer à
+des spécialistes, puis produit une réponse unifiée diffusée **en parallèle**
+à l'écrit (interface) et à l'oral (TTS). L'utilisateur peut interrompre à
+tout moment (barge-in) : arrêt immédiat de la lecture audio + de la diffusion
+de l'ancienne réponse, puis traitement de la nouvelle intervention.
 
-### Mode S2S (expérimental)
-Voix-à-voix via WebSocket temps réel de `llama-server` (`/v1/realtime`, pcm16 16 kHz in / 24 kHz out, SoLoud).
-- Modèle GGUF compatible S2S (repo + quant saisis librement, ex. `LiquidAI/LFM3-Omni-2B-GGUF` Q4_K_M).
-- Événements : `session.update`, `input_audio_buffer.append/commit`, `response.create`, réception `response.audio.delta` / `response.audio_transcript.delta`.
-- ⚠️ L'API realtime de llama.cpp ne supporte la **génération audio** que pour peu de modèles ; beaucoup d'omni GGUF (ex. Qwen2.5-Omni-3B) ne font qu'audio→texte. Si aucun audio reçu, message d'erreur explicite → utiliser le mode Pipeline.
+### Composants (chaîne logique)
 
-### Téléchargement & gestion
-- Modèles vocaux téléchargés via le **DownloadManager** partagé dans `modelsDir/voice/`.
-- `_ensureVoiceModelFile()` (main.dart) : skip le téléchargement si le fichier existe déjà (nom/taille) → pas de re-téléchargement au redémarrage.
-- Table des modèles S2S téléchargés dans les paramètres (taille + suppression).
-- Repo S2S hors catalogue → fallback téléchargement direct HuggingFace par llama-server.
+```
+TEXTE/FICHIERS ─┐
+                ├─► INPUT NORMALIZER ─► AURA CORE (cerveau, LLM configurable)
+MICRO ─► AUDIO GATEWAY ─► ASR ENGINE ─┘         │
+        (capture, VAD, barge-in, AEC)           ├─► RÉPONSE DIRECTE
+                ▲                               └─► AGENT MANAGER ─► AGENTS SPÉCIALISÉS
+                │                                       (raisonnement, code, vision,
+                │                                        recherche, données/SQL)
+                │                                                │
+                └────────── RESPONSE COMPOSER ◄──────────────────┘
+                                   (synthèse, validation, formulation)
+                                          │
+                     ┌────────────────────┴────────────────────┐
+              TEXT STREAM                                   TTS GATEWAY
+           (vers l'interface)                              (Kokoro par défaut)
+                                                               │
+                                                          AUDIO STREAM
+                                                               │
+                                                          CLIENT AURA
+                                                     (affichage + lecture audio)
+```
 
-### Concurrence
-S2S et modèles de chat locaux = processus `llama-server` séparés (ports distincts, instances indépendantes) → peuvent coexister. Limite = VRAM (les deux `-ngl 999`).
+### Rôles
+- **Client AURA** : capture micro, envoi des flux, affichage transcription +
+  réponse, lecture audio progressive (file de lecture vidée sur interruption),
+  commandes d'interruption/annulation.
+- **Audio Gateway** : point d'entrée/sortie audio temps réel. Capture,
+  sessions, normalisation de format, VAD, détection de prise de parole
+  pendant que le TTS parle, transmission des segments à l'ASR, purge des flux
+  sortants sur interruption. Prévoir AEC ou recommander un casque.
+- **ASR Engine** (indépendant du LLM) : **Whisper large-v3 via faster-whisper**
+  (choix initial). Transcription française, détection de langue, segments
+  partiels/finalisés horodatés. Distinguer provisoire vs finalisé.
+- **AURA Core — orchestrateur central** : seul composant qui dialogue avec
+  l'utilisateur. Comprend l'intention, décide réponse directe vs plan,
+  sélectionne agents/modèles, transmet des tâches structurées à l'Agent
+  Manager, suit sans bloquer, analyse les résultats, produit la réponse
+  finale, alimente texte + voix. **Modèle interchangeable** (candidat initial
+  famille Qwen pour instruction/raisonnement/tool calling ; choix final selon
+  matériel/tests). Ne pas confondre avec l'ASR ou le TTS.
+- **Agent Manager** : registre des agents/capacités, sélection modèle/endpoint,
+  exécution parallèle/séquentielle, délais/erreurs/retries, suivi, retour au
+  Core, annulation individuelle/collective, limites de concurrence. Les agents
+  ne répondent jamais directement à l'utilisateur ; ils renvoient des
+  résultats structurés + preuves + fichiers + état.
+- **Response Composer** : synthèse des résultats, suppression des répétitions,
+  cohérence, mise en forme, découpage en unités pour la lecture vocale. Préserve
+  le sens ; adaptations orales sans modifier la réponse affichée.
+- **TTS Gateway — Kokoro** (défaut) : isolé derrière une interface de service
+  (remplaçable sans toucher au Core). Config : moteur, langue, voix (FR
+  `ff_siwis` si dispo), débit, volume, format/fréquence, taille de blocs.
+  Reçoit des **segments** (pas la réponse entière), génère des blocs audio
+  successifs transmis dans l'ordre.
+
+### Streaming simultané texte + voix
+Le Core émet du texte progressif → le client affiche immédiatement → un
+*chunk/sentence splitter* identifie des segments → segments envoyés au TTS →
+blocs audio renvoyés au client → mis en file et lus dans l'ordre. Compromis
+latence/qualité prosodique (segments trop courts = voix hachée ; trop longs =
+latence).
+
+### Full-duplex & interruption (barge-in)
+1. Client/Gateway émet `BARGE_IN` ; 2. la session invalide la réponse en cours ;
+3. le client arrête la lecture et vide sa file ; 4. le TTS arrête la génération ;
+5. le flux texte sortant est fermé ; 6. la génération du Core est annulée si
+active ; 7. les tâches d'agents inutiles sont annulées (politique) ; 8. la
+nouvelle entrée est transcrite/traitée.
+Distinctions : **interruption de sortie** (stop texte+audio immédiat),
+**annulation de génération** (arrêt LLM si l'API le permet), **annulation
+d'agents** (tâches devenues inutiles), **conservation du travail utile**.
+**Protection sorties tardives** : chaque tour a `turn_id`/`epoch` ; tout
+événement de sortie les porte ; après interruption, client + backend rejettent
+les événements d'un ancien tour. L'arrêt client doit être immédiat même si le
+fournisseur ne sait pas annuler son calcul serveur.
+
+### Cycle de vie (états indépendants, non exclusifs)
+`IDLE`, `LISTENING`, `TRANSCRIBING`, `THINKING`, `DELEGATING`, `RESPONDING`,
+`SPEAKING`, `INTERRUPTED`, `ERROR`. Gérer des états séparés pour l'entrée
+audio, le Core, les agents et la sortie (AURA peut parler ET écouter).
+
+### Contrat d'événements (WebSocket au départ)
+`audio.input`, `vad.speech_started`, `vad.speech_ended`, `asr.partial`,
+`asr.final`, `conversation.input`, `core.response.started`, `core.text.delta`,
+`agent.task.created/progress/completed/cancelled`, `tts.request`,
+`tts.audio.chunk`, `response.interrupt`, `response.cancelled`,
+`response.completed`. Chaque événement inclut au minimum `session_id`,
+`turn_id`, `event_id`, horodatage (+ `task_id` pour les tâches).
+
+### API interne (interfaces stables, remplaçables)
+`ASR.transcribeStream(audioStream, options)`,
+`TTS.synthesize(text, voiceConfig, signal)`,
+`LLM.generate(messages, tools, options, signal)`,
+`AgentManager.createTask(agent, input, context)` / `cancelTask(taskId)`,
+`SessionManager.interrupt(sessionId, turnId)`, `ModelRegistry.listModels()`.
+Toute génération longue accepte un mécanisme d'annulation (AbortSignal/équivalent).
+
+### Configuration utilisateur
+- **Paramètres > Voix** : mode (texte/vocal/full-duplex), micro, moteur ASR,
+  langue, moteur TTS, voix Kokoro, débit/volume, lecture auto, seuil VAD &
+  délai fin de parole, périphériques micro/sortie, comportement d'interruption,
+  couper le micro sans quitter la conversation.
+- **Paramètres > Core** : **modèle Core (cerveau/orchestrateur)**, modèles
+  disponibles, rôles/capacités des agents, endpoints locaux/distants, limites
+  de concurrence, délais, politique d'annulation.
+
+### Sécurité & robustesse
+Secrets côté backend (jamais dans le client), permissions micro/fichiers,
+limite taille/type des pièces jointes, délais max des agents, journalisation
+sans enregistrement audio systématique, désactivation de l'écoute, isolation
+des sessions, rejet des sorties d'un tour annulé, réponse de secours si
+ASR/Core/Kokoro indisponible.
+
+### Plan de réalisation (phases)
+1. Socle conversationnel (session, WebSocket, Core LLM configurable, texte +
+   streaming, historique). 2. Voix entrante (micro, VAD, ASR faster-whisper FR,
+   transcription affichée). 3. Voix sortante (Kokoro, voix, découpage, génération
+   par segments, lecture progressive). 4. Interruption (barge-in, purge buffers,
+   annulation Core/TTS, turn_id/rejet sorties tardives). 5. Orchestration
+   multi-agents (registre, tool calling, parallèle, suivi, annulation sélective).
+   6. Full-duplex avancé (écoute pendant lecture, AEC, chevauchements, réponses
+   intermédiaires). 7. Multimodal étendu (images/OCR, documents, vidéos).
+
+### État actuel vs cible (important)
+Le code actuel est encore **centré LFM3-Omni-2B** (modèle omni unique ASR+LLM+
+TTS+vision, runtime `llama-tts`, FFI `aura_orchestrator_*`). La cible ci-dessus
+découple ces rôles. La migration se fait par étapes (voir `TASKS.md`), en
+préservant les interfaces. LFM3-Omni reste utilisable comme **candidate** au
+rôle de Core, mais n'est plus imposé comme unique modèle.
+
+### FFI & outils (existant, conservé)
+`core/crates/aura-core/src/ffi.rs` : `aura_orchestrator_create/free/load/
+register_specialist/query/query_mode/query_delegated/query_delegated_parallel/
+query_multimodal/query_with_tools/continue_with_tools/last_tool_calls_json/
+transcribe/synthesize/set_audio_runtime/register_tool/register_builtin_tool/
+status_json`. `ToolRegistry` (nom → handler + schema JSON), `parse_tool_calls()`.
+Outils builtins `calculator`/`echo` ; externes exécutés côté Dart puis
+réinjectés via `continue_with_tools`. Spécialistes locaux GGUF (math/knowledge/
+code), délégation parallèle (threads + mpsc) ou séquentielle.
+
+### Sidecar Python
+**Supprimé.** `flutter_app/sidecar/` et `flutter_app/assets/sidecar/` effacés.
+`build_all.bat` est Flutter-only (build + copie `aura_core.dll`). La cible
+réintroduira des services ASR (faster-whisper) et TTS (Kokoro) derrière des
+interfaces, sans dépendance Python figée côté runtime.
 
 ## Statut actuel
 - Navigation de la barre latérale de la modale de paramètres corrigée.
-- Toutes les catégories de paramètres ont des pages.
-- Modèles locaux : sélecteur de dossier + téléchargement simulé.
+- Toutes les catégories de paramètres ont des pages (dont **Core** et **Modèle vocal**).
+- Modèles locaux : sélecteur de dossier + téléchargement (dont mmproj LFM3).
 - Les paramètres persistent après redémarrage.
 - La DLL native du cœur se charge avec succès sur Windows.
-- Système vocal : mode Pipeline (Whisper/Fluid + LLM + TTS) opérationnel ; mode S2S expérimental (dépend du modèle GGUF et du support realtime de llama.cpp).
+- Implémentation actuelle : orchestrateur LFM3-Omni-2B (ASR+LLM+TTS+vision natifs),
+  tool calling + spécialistes (locaux/cloud), délégation parallèle, multimodal,
+  runtime audio llama-tts, barge-in.
+- **En cours de migration** vers l'architecture cible découplée (Core LLM
+  interchangeable, ASR Whisper/faster-whisper, TTS Kokoro, Agent Manager,
+  Response Composer, Audio Gateway, contrat d'événements, full-duplex par
+  coordination). Voir `TASKS.md` pour la gap-analysis et le plan.

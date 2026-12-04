@@ -6,7 +6,7 @@ A new Flutter project.
 
 Les pages demandées à l'agent s'ouvrent dans le dock WebView2. L'outil
 Playwright agit sur cette même page, y compris lorsqu'elle est détachée puis
-rattachée. WebView2 utilise le runtime Microsoft Edge ; Google Chrome ne peut
+rattrapée. WebView2 utilise le runtime Microsoft Edge ; Google Chrome ne peut
 pas remplacer directement ce moteur embarqué.
 
 Activez l'outil Playwright dans les extensions et autorisez son utilisation
@@ -26,19 +26,36 @@ processus locaux peuvent accéder aux pages et les contrôler tant que la
 WebView est active. Ne pas utiliser cette fonctionnalité sur une machine
 partagée non fiable.
 
-## Mode vocal
+## Mode vocal (Full-Duplex Unifié)
 
-Le mode vocal propose deux pipelines. Le pipeline classique combine Whisper ou
-Fluid Speech Pro (ASR), le modèle de chat AURA sélectionné et la synthèse vocale
-du système. Le mode S2S utilise un modèle GGUF compatible avec le WebSocket
-temps réel de llama.cpp; LFM3-Omni est proposé par défaut, et un dépôt Hugging
-Face public compatible peut être essayé dans les paramètres. L'audio est
-transcrit localement; dans le pipeline classique, le texte peut être envoyé au
-fournisseur de chat sélectionné s'il est cloud. Les premiers téléchargements
-nécessitent Internet.
-Qwen2.5-Omni en GGUF est actuellement limité à l'audio entrant dans ce runtime,
-et Fluid Speech Pro est un moteur ASR, pas un modèle voix-à-voix. La saisie
-vocale du bouton micro reste indépendante du mode vocal.
+Architecture unique full-duplex via sidecar Python :
+
+```
+Micro → VAD (Silero) → Whisper (faster-whisper) → LLM (chat_composer) → Kokoro TTS → Speaker
+     ▲                                                                     │
+     └───────────────── Barge-in (VAD continu pendant TTS) ────────────────┘
+```
+
+**Deux modèles chargés en permanence :**
+1. **Modèle de raisonnement** : choisi dans le `chat_composer` (local via llama-server GGUF ou cloud)
+2. **Modèle TTS** : Kokoro ONNX via sidecar (54 voix multilingues, 6 FR natives, vitesse configurable)
+
+**Caractéristiques :**
+- **Vrai full-duplex** : streaming à chaque étape (VAD → ASR → LLM → TTS)
+- **Barge-in naturel** : interruption en parlant pendant la synthèse (VAD continu)
+- **Latence ~500ms** : pas d'attente fin de phrase
+- **Modèles indépendants** : Whisper (tiny→large-v3-turbo) + Kokoro (54 voix) gérés par le sidecar Python
+
+**Configuration (Paramètres > Voix) :**
+- Modèle de raisonnement : local (GGUF) ou cloud
+- ASR Whisper : tiny / base / small / medium / large-v3 / large-v3-turbo (device CUDA/CPU, compute float16/int8/float32)
+- TTS Kokoro : langue (fr/en/es/de/ja/zh), voix (54 disponibles), vitesse (0.5x-2.0x)
+- VAD Silero : sensibilité 0.2-0.9, barge-in activable/désactivable
+
+**Sidecar Python** (`flutter_app/sidecar/aura_voice_sidecar.py`) :
+- WebSocket `ws://127.0.0.1:8765` pour communication Flutter ↔ Python
+- Dépendances : `faster-whisper`, `kokoro-onnx`, `silero-vad`, `websockets`, `sounddevice`, `torch`
+- Lance automatiquement au démarrage du mode vocal
 
 ## Getting Started
 

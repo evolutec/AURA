@@ -53,11 +53,11 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get voicePipelineDescription =>
-      'El reconocimiento local alimenta el modelo de AURA seleccionado; la voz del sistema lee su respuesta.';
+      'Modelo de entrada de voz → razonamiento local o en la nube → voz nativa o motor TTS seleccionado.';
 
   @override
   String get voiceS2SDescription =>
-      'Un único modelo de audio local escucha y habla en escritorio. Este modo no usa el modelo de chat ni las herramientas de AURA.';
+      'ASR de entrada → razonamiento local o en la nube → modelo local de voz de salida. Interrumpir cancela la respuesta actual.';
 
   @override
   String get voiceS2SDesktopOnly =>
@@ -84,7 +84,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get voiceS2SModelDescription =>
-      'Carga un modelo GGUF con el endpoint de audio en tiempo real de llama.cpp. LFM3-Omni es el preset verificado; otros repositorios son experimentales.';
+      'Este modelo sintetiza solo la respuesta final del modelo de razonamiento. LFM3-Omni es el preset verificado; otros repositorios son experimentales.';
 
   @override
   String get huggingFaceRepo => 'Repositorio de Hugging Face';
@@ -127,11 +127,11 @@ class AppLocalizationsEs extends AppLocalizations {
       'Mantiene la escucha durante las respuestas y permite interrumpir hablando. Depende del soporte de audio de la plataforma.';
 
   @override
-  String get voiceModel => 'Modelo de conversación';
+  String get voiceModel => 'Modelo de razonamiento intermedio';
 
   @override
   String get voiceModelDescription =>
-      'El modo de voz usa este modelo independientemente del modelo del chat normal.';
+      'Elige el modelo local o en la nube que razona sobre cada turno de voz reconocido en ambos modos.';
 
   @override
   String get voiceProvider => 'Proveedor';
@@ -147,6 +147,17 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get voiceOutputVoice => 'Voz sintetizada';
+
+  @override
+  String get testVoice => 'Probar voz';
+
+  @override
+  String get ttsVoiceIdHint =>
+      'Déjalo vacío para usar la voz predeterminada del modelo';
+
+  @override
+  String get ttsVoiceIdDescription =>
+      'Introduce un identificador de voz compatible con el modelo TTS seleccionado.';
 
   @override
   String get microphoneSensitivity => 'Sensibilidad del micrófono';
@@ -545,4 +556,57 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get quickPromptsHint => 'Escribe un prompt sugerido por línea.';
+
+  @override
+  String get voiceArchitectureTitle => 'Arquitectura de voz full-duplex';
+
+  @override
+  String get voiceArchitectureDescription =>
+      'Micrófono → VAD + Whisper ASR → LLM Razonamiento → Kokoro TTS → Altavoz. VAD continuo para interrupción durante la síntesis.';
+
+  @override
+  String get whisperModelLabel => 'Modelo Whisper';
+
+  @override
+  String get whisperModelDescriptionSidecar =>
+      'Modelo faster-whisper cargado por el sidecar Python. Modelos más grandes mejoran la precisión.';
+
+  @override
+  String get whisperDevice => 'Dispositivo';
+
+  @override
+  String get whisperComputeType => 'Tipo de cálculo';
+
+  @override
+  String get kokoroTtsTitle => 'Kokoro TTS';
+
+  @override
+  String get kokoroTtsLanguage => 'Idioma';
+
+  @override
+  String get kokoroTtsVoice => 'Voz';
+
+  @override
+  String get kokoroTtsSpeed => 'Velocidad';
+
+  @override
+  String get vadSectionTitle => 'Detección de actividad de voz y Barge-in';
+
+  @override
+  String get vadSectionDescription =>
+      'Silero VAD se ejecuta continuamente en el sidecar. Detecta voz para transcripción y permite interrupción durante la síntesis.';
+
+  @override
+  String get vadSensitivity => 'Sensibilidad VAD';
+
+  @override
+  String get vadSensitivityDescription =>
+      'Más bajo = más sensible (detecta susurros). Más alto = menos falsos positivos.';
+
+  @override
+  String get bargeInEnabled => 'Barge-in activado';
+
+  @override
+  String get bargeInDescription =>
+      'Permite interrumpir la respuesta hablando. VAD sigue escuchando durante la síntesis.';
 }
